@@ -62,6 +62,31 @@ figcaption { color: var(--sub); font-size: 14px; text-align: center; margin-top:
 .pc-guide-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .pc-guide button { min-height: 44px; padding: 6px 12px; border: 1px solid var(--key-edge); border-radius: 8px; background: var(--card); color: var(--text); font: inherit; cursor: pointer; }
 .pc-guide button:hover { border-color: var(--accent); }
+.pc-guide-screen progress { display: block; width: 100%; max-width: 24rem; height: 12px; accent-color: var(--accent); }
+.pc-guide-screen { padding: 12px 14px; border-radius: 12px; background: var(--card); }
+.pc-guide-result { border: 1px solid var(--accent); }
+.pc-guide-result h4 { font-size: clamp(1.15rem, 3vw, 1.35rem); }
+.pc-guide-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
+.pc-guide-choices button { padding-block: 11px; background: #3655ba; color: #fff; border-color: #3655ba; font-weight: 650; }
+.pc-guide-choices button:hover { background: #294497; border-color: #294497; }
+.pc-guide-choices button:active { transform: scale(.98); }
+@media (prefers-reduced-motion: no-preference) {
+  .pc-guide-screen { animation: pc-guide-enter 180ms ease-out; }
+  .pc-guide-choices button { transition: background-color 150ms, transform 100ms; }
+}
+@keyframes pc-guide-enter {
+  from { opacity: .6; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.pc-guide-navigation { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--key-edge); }
+.pc-guide-navigation button { color: var(--sub); }
+.pc-guide-levels { margin-top: 18px; padding-top: 10px; border-top: 1px solid var(--key-edge); }
+.pc-guide-levels ol { display: grid; gap: 6px; padding-left: 1.8em; }
+.pc-guide-levels li { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
+.pc-guide-levels li[aria-current] { border: 2px solid var(--accent); box-shadow: inset 4px 0 0 var(--accent); }
+.pc-guide-levels li p { margin: 3px 0 0; color: var(--sub); }
+.pc-guide-current { display: inline-block; margin-inline-start: 6px; padding: 0 7px; border-radius: 6px; background: #3655ba; color: #fff; font-size: .85em; }
+.pc-guide-levels > p > strong { display: block; }
 .pc-guide button:focus-visible, .pc-guide summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .note strong, .warn strong { display: block; }
 table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 15px; }
