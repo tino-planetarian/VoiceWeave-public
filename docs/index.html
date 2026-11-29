@@ -81,21 +81,41 @@ figcaption { color: var(--sub); font-size: 14px; text-align: center; margin-top:
 .pc-guide-navigation { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--key-edge); }
 .pc-guide-navigation button { color: var(--sub); }
 .pc-guide-position { display: block; margin-top: 10px; font-size: .92em; color: var(--accent); }
-.pc-route { margin-top: 16px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
-.pc-route ul { list-style: none; padding: 0 0 0 1.1em; margin: 0; }
-.pc-route li { position: relative; border-left: 2px solid var(--key-edge); padding: 3px 0 3px .8em; color: var(--sub); }
-.pc-route li::before { content: ""; position: absolute; top: 1em; left: 0; width: .65em; border-top: 2px solid var(--key-edge); }
-.pc-route li.chosen, .pc-route li.chosen::before { border-color: var(--accent); }
-.pc-route li.chosen > span { color: var(--text); background: var(--accent-soft); font-weight: 700; }
-.pc-route li > span { display: inline-block; padding: 1px 4px; border-radius: 4px; }
-.pc-route b { margin-left: .6em; font-size: .9em; }
-.pc-route em { display: inline-block; padding: 0 5px; background: #3655ba; color: white; border-radius: 4px; font-style: normal; }
-@media (min-width: 800px) {
-  #pc-guide-step { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 10px 16px; align-items: start; align-content: start; }
-  #pc-guide-step .pc-route { grid-column: 2; grid-row: 1 / span 2; margin: 0; }
-  #pc-guide-step .pc-guide-navigation { grid-column: 1; align-self: start; margin: 0; }
+.pc-launch { display:block; margin:18px 0; padding:12px 20px; background:#304aa5; color:white; border:0; border-radius:10px; font:inherit; font-weight:700; cursor:pointer; }
+.pc-launch[hidden] { display:none; }
+dialog.pc-guide { width:calc(100% - 24px); max-width:none; max-height:calc(100dvh - 24px); margin:auto; padding:clamp(12px, 2vw, 30px); color:var(--text); background:var(--bg); overscroll-behavior:contain; }
+.pc-guide::backdrop { background:#081126c9; }
+body:has(.pc-guide[open]) { overflow:hidden; }
+.pc-guide-bar { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:12px; }
+.pc-guide-bar h3 { margin:0; }
+.pc-guide #pc-guide-step { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; align-items:start; }
+.pc-controls { min-width:0; }
+.pc-route { min-width:0; margin:0; padding:clamp(12px,1.4vw,24px); border-radius:14px; color:#edf7ff; background-color:#101f37; background-image:radial-gradient(#334861 1px,transparent 1px); background-size:18px 18px; }
+.pc-route h4 { color:#fff; margin:0; }
+.pc-route p { margin:0 0 12px; color:#c1d3e9; font-size:.9rem; }
+.route-field { position:relative; isolation:isolate; }
+.route-field svg { position:absolute; inset:0; width:100%; height:100%; z-index:-1; pointer-events:none; }
+.route-field path { fill:none; stroke:#547087; stroke-width:1.4; }
+.route-field path.active { stroke:#72f1dd; stroke-width:2.6; }
+.pc-route ul { list-style:none; padding:0 0 0 18px; margin:0; }
+.pc-route li { padding:2px 0; }
+.pc-route li > span, .route-root { display:inline-block; position:relative; width:fit-content; background:#172b45; border:1px solid #46617b; border-radius:7px; padding:3px 7px; font-size:.84rem; line-height:1.4; }
+.pc-route b { margin-left:.45em; color:#d1e3fa; }
+.pc-route .chosen > span, .route-root { border-color:#63e7d5; color:#95fff1; background:#13383e; }
+.pc-route em { display:inline-block; color:#fff0b4; margin-left:.4em; font-size:.8em; font-style:normal; }
+.pc-route .arrived > span { border-color:#ffda76; }
+@media(min-width:1020px) {
+  .pc-guide #pc-guide-step { grid-template-columns:minmax(245px, .75fr) minmax(0,2.4fr); }
+  .pc-route ul { padding-left:20px; }
+  .pc-route li:has(> ul) { display:grid; grid-template-columns:minmax(84px, .4fr) minmax(0,1fr); align-items:center; }
+  .pc-route li:has(> ul) > ul { padding-left:0; }
 }
-@media (max-width: 500px) { .pc-route ul { padding-left: .45em; } }
+@media(prefers-reduced-motion:no-preference) {
+  .route-field path.travel { stroke-dasharray:1; animation:pc-travel .56s ease-out both; }
+  .pc-route .arrived > span { animation:pc-land .65s ease-out .28s both; }
+}
+@keyframes pc-travel { from { stroke-dashoffset:1; } to { stroke-dashoffset:0; } }
+@keyframes pc-land { 50% { box-shadow:0 0 0 5px #79f4df45,0 0 18px #79f4df88; } }
 .pc-guide button:focus-visible, .pc-guide summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .note strong, .warn strong { display: block; }
 table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 15px; }
@@ -166,12 +186,12 @@ footer { color: var(--sub); font-size: 14px; padding: 24px 0 56px; text-align: c
 <section class="chapter" id="fit">
   <h2><span class="num">✓</span>向いている人・向いているPC</h2>
   <p>VoiceWeaveは、声の認識をPC内で行う方法と、外部サービスを使う方法を選べます。PC内で認識する場合は、<b>PCの性能で速さと安定が大きく変わります</b>。インストールの前に、自分のPCに合う使い方を確かめてください。</p>
-  <details class="pc-guide" id="pc-guide" hidden>
-    <summary><strong>自分のPCに合う設定を探す</strong></summary>
-    <p>質問に一つずつ答えると、最初に試す設定がわかります。回答はこのページ内で処理します。</p>
+  <button class="pc-launch" id="pc-guide" type="button" aria-haspopup="dialog" hidden>自分のPCに合う設定を探す　↗</button>
+  <dialog class="pc-guide" aria-labelledby="pc-guide-title">
+    <div class="pc-guide-bar"><h3 id="pc-guide-title">自分のPCに合う設定を探す</h3><button type="button" id="pc-guide-close">閉じる ×</button></div>
     <div id="pc-guide-step"></div>
-  </details>
-  <script src="./pc-guide.js" defer></script>
+  </dialog>
+  <script src="./pc-guide.js?v=route-map-2" defer></script>
   <h3>自分のPCを確かめる</h3>
   <p><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> でタスクマネージャーを開き、「パフォーマンス」を見ます。</p>
   <ul>

@@ -61,7 +61,58 @@
       : 'まずメモリ8GB以上のWindows PCが必要です。PC内で使うなら16GB以上を目安にしてください。';
   }
 
-  function drawMap(active, screen) {
+  let mapObserver;
+  function connectMap(field, animate) {
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNS, 'svg');
+    svg.setAttribute('aria-hidden', 'true');
+    field.prepend(svg);
+    function plot() {
+      const base = field.getBoundingClientRect();
+      if (!base.width) return;
+      svg.replaceChildren();
+      for (const item of field.querySelectorAll('li')) {
+        const parent = item.parentElement.closest('li');
+        const start = (parent ? parent.firstElementChild : field.querySelector('.route-root')).getBoundingClientRect();
+        const end = item.firstElementChild.getBoundingClientRect();
+        const horizontal = parent && matchMedia('(min-width:1020px)').matches;
+        const x = (horizontal ? start.right : start.left + 7) - base.left;
+        const y = (horizontal ? start.top + start.height / 2 : start.bottom) - base.top;
+        const tx = end.left - base.left;
+        const ty = end.top + end.height / 2 - base.top;
+        const path = document.createElementNS(svgNS, 'path');
+        const turn = horizontal ? tx - 9 : x;
+        path.setAttribute('d', 'M '+x+' '+y+' H '+turn+' V '+ty+' H '+tx);
+        if (item.classList.contains('chosen')) {
+          path.classList.add('active');
+          if (animate && item.classList.contains('arrived')) {
+            path.classList.add('travel');
+            path.setAttribute('pathLength','1');
+            if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+              const spark = document.createElementNS(svgNS, 'circle');
+              spark.setAttribute('r', '3.5');
+              spark.setAttribute('fill', '#caffed');
+              spark.style.filter = 'drop-shadow(0 0 4px #47ffe1)';
+              const motion = document.createElementNS(svgNS, 'animateMotion');
+              motion.setAttribute('path', path.getAttribute('d'));
+              motion.setAttribute('dur', '0.56s');
+              motion.setAttribute('begin', 'indefinite');
+              motion.addEventListener('endEvent', () => spark.remove(), {once:true});
+              spark.append(motion);
+              svg.append(spark);
+              motion.beginElement();
+            }
+          }
+          svg.insertBefore(path, svg.querySelector('circle'));
+        } else svg.prepend(path);
+      }
+      animate = false;
+    }
+    mapObserver = new ResizeObserver(plot);
+    mapObserver.observe(field);
+  }
+
+  function drawMap(active, screen, animate) {
     const section = add('section', '');
     section.className = 'pc-route';
     add('h4', 'PC設定の分岐マップ', section);
@@ -85,6 +136,7 @@
         const item = add('li', '', list);
         const selected = onRoute && trail[depth] === value;
         if (selected) item.className = 'chosen';
+        if (selected && depth + 1 === trail.length) item.classList.add('arrived');
         const line = add('span', mapLabels[node.question][value], item);
         if (child.children) {
           if (selected && depth + 1 === trail.length) add('em', 'ここまで回答', line);
@@ -100,7 +152,11 @@
         }
       });
     }
-    draw(tree, section, 0, true);
+    const field = add('div', '', section);
+    field.className = 'route-field';
+    add('span', 'スタート', field).className = 'route-root';
+    draw(tree, field, 0, true);
+    connectMap(field, animate);
   }
 
   function recommendation() {
@@ -126,11 +182,14 @@
     control.addEventListener('click', action);
   }
 
-  function render(moveFocus = true) {
+  function render(moveFocus = true, animate = true) {
+    mapObserver?.disconnect();
     step.replaceChildren();
     const node = currentNode();
     const done = !node.children;
-    const screen = add('div', '');
+    const panel = add('div', '');
+    panel.className = 'pc-controls';
+    const screen = add('div', '', panel);
     screen.className = done ? 'pc-guide-screen pc-guide-result' : 'pc-guide-screen';
     const progress = add('progress', '', screen);
     progress.max = questions.length;
@@ -156,16 +215,24 @@
       labels.forEach((label, value) => button(label, () => { answers[node.question] = value; trail.push(value); render(); }, choices));
     }
     if (trail.length) {
-      const controls = add('p', '');
+      const controls = add('p', '', panel);
       controls.className = 'pc-guide-actions pc-guide-navigation';
       button('一つ戻る', () => { trail.pop(); delete answers[currentNode().question]; render(); }, controls);
       if (trail.length > 1) button('最初から', () => { trail.length = 0; answers.length = 0; render(); }, controls);
     }
-    drawMap(node, screen);
+    drawMap(node, screen, animate);
     heading.tabIndex = -1;
     if (moveFocus) heading.focus();
   }
 
-  render(false);
+  const dialog = step.closest('dialog');
+  guide.addEventListener('click', () => {
+    dialog.showModal();
+    render(true, false);
+  });
+  document.querySelector('#pc-guide-close').addEventListener('click', () => dialog.close());
+  step.addEventListener('click', event => {
+    if (event.target.closest('a[href^="#"]')) dialog.close();
+  });
   guide.hidden = false;
 })();
