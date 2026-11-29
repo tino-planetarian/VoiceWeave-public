@@ -52,19 +52,21 @@
     const map = add('section', '', panel, 'pc-route');
     add('h4', 'PC設定の分岐マップ', map);
     add('p', '光る線があなたのルートです。枝の合流先で、使う設定が決まります。', map);
-    const field = add('div', '', map, 'route-field');
+    const scroller = add('div', '', map, 'route-scroll');
+    const field = add('div', '', scroller, 'route-field');
     const points = {};
-    const edges = [];
+    const chips = {};
     for (const [id, [short, , , options]] of Object.entries(questions)) {
       const col = add('div', '', field, 'route-column');
-      points[id] = add('strong', short, col, 'route-junction');
-      if (id === current) points[id].classList.add('here');
+      const heading = add('strong', short, col, 'route-junction');
+      if (id === current) heading.classList.add('here');
+      chips[id] = [];
       const pick = trail.find(s => s.id === id);
-      options.forEach(([,caption,target], index) => {
+      options.forEach(([,caption], index) => {
         const chip = add('span', caption, col, 'route-option');
         const selected = pick?.index === index;
         if (selected) chip.classList.add('chosen');
-        edges.push({id,index,chip,target,selected,latest:selected && pick === trail.at(-1)});
+        chips[id].push(chip);
       });
     }
     const goals = add('div', '', field, 'route-column route-goals');
@@ -88,53 +90,115 @@
     const svg = document.createElementNS(ns,'svg');
     svg.setAttribute('aria-hidden','true');
     field.prepend(svg);
+    const activeEdges = [];
+    let frame;
+    let rewinding = false;
+    let hovered = null;
+    const previous = trail.map(s => chips[s.id][s.index]);
     function plot() {
+      cancelAnimationFrame(frame);
       const base = field.getBoundingClientRect();
       if (!base.width) return;
       svg.replaceChildren();
-      for (const edge of edges) {
-        const {chip,target,selected,latest} = edge;
-        const a = chip.getBoundingClientRect(), b = points[target].getBoundingClientRect();
+      activeEdges.length = 0;
+      const first = chips.os[0].getBoundingClientRect();
+      const origin = document.createElementNS(ns,'circle');
+      origin.setAttribute('cx',first.left-base.left-12);
+      origin.setAttribute('cy',first.top+first.height/2-base.top);
+      origin.setAttribute('r','2.5');
+      svg.append(origin);
+      const bottom = Math.max(...Object.values(chips).flat().map(el=>el.getBoundingClientRect().bottom))-base.top+18;
+      function connect(from,to,kind) {
+        const a = (from || origin).getBoundingClientRect();
+        const b = to.getBoundingClientRect();
         const x = a.right-base.left, y = a.top+a.height/2-base.top;
         const tx = b.left-base.left, ty = b.top+b.height/2-base.top;
+        const mid = (x+tx)/2;
+        // Route past skipped questions in the clear strip below the choices.
+        const skip = from && from.parentElement.nextElementSibling !== to.parentElement;
+        const d = skip ? 'M '+x+' '+y+' h 9 V '+bottom+' H '+(tx-10)+' V '+ty+' H '+tx
+          : 'M '+x+' '+y+' C '+mid+' '+y+' '+mid+' '+ty+' '+tx+' '+ty;
         const path = document.createElementNS(ns,'path');
-        const mobile = matchMedia('(max-width:760px)').matches;
-        const viaSide = mobile && !!questions[target];
-        const bend = viaSide ? x+9 : x+(tx-x)*.52;
-        const d = viaSide ? 'M '+x+' '+y+' H '+bend+' V '+(b.top-base.top-6)+' H '+(tx+10)+' V '+(b.top-base.top)
-          : 'M '+x+' '+y+' C '+bend+' '+y+' '+bend+' '+ty+' '+tx+' '+ty;
         path.setAttribute('d',d);
-        edge.path = path;
-        if (!selected) { svg.prepend(path); continue; }
-        path.classList.add('active');
-        svg.append(path);
-        if (!moving || !latest || matchMedia('(prefers-reduced-motion:reduce)').matches) continue;
-        path.setAttribute('pathLength','1');
-        path.classList.add('travel');
-        const spark = document.createElementNS(ns,'circle');
-        spark.setAttribute('r','4');
-        const motion = document.createElementNS(ns,'animateMotion');
-        motion.setAttribute('path',d);
-        motion.setAttribute('dur','.65s');
-        motion.setAttribute('begin','indefinite');
-        motion.addEventListener('endEvent',()=>spark.remove(),{once:true});
-        spark.append(motion); svg.append(spark); motion.beginElement();
+        path.setAttribute('class',kind);
+        path.dataset.from = from?.textContent ?? '開始';
+        path.dataset.to = to.dataset.goal || to.textContent;
+        if (kind === 'active') { svg.append(path); activeEdges.push(path); }
+        else svg.prepend(path);
       }
+      if (questions[current]) {
+        chips[current].forEach((chip,index)=>{
+          connect(previous.at(-1),chip,index===hovered?'preview':'possible');
+          const next = questions[current][3][index][2];
+          if (index===hovered && points[next]) connect(chip,points[next],'preview');
+        });
+      }
+      previous.forEach((chip,i)=>connect(previous[i-1],chip,'active'));
+      if (points[current]) connect(previous.at(-1),points[current],'active');
+      if (moving && !rewinding) play(false);
       moving = false;
     }
-    const choices = panel.querySelectorAll('.pc-guide-choices button');
-    choices.forEach((button,index) => {
-      const edge = edges.find(e => e.id === current && e.index === index);
-      function preview(on) {
-        edge.path?.classList.toggle('preview',on);
-        edge.chip.classList.toggle('preview',on);
-        points[edge.target].classList.toggle('preview',on);
+    function play(reverse, finished) {
+      cancelAnimationFrame(frame);
+      svg.querySelector('.traveler')?.remove();
+      const lastEdges = activeEdges.slice(points[current] ? -2 : -1);
+      if (!lastEdges.length || matchMedia('(prefers-reduced-motion:reduce)').matches) {
+        finished?.(); return;
       }
-      for (const event of ['pointerenter','focus']) button.addEventListener(event,()=>preview(true));
-      for (const event of ['pointerleave','blur']) button.addEventListener(event,()=>preview(false));
+      const lengths = lastEdges.map(p=>p.getTotalLength());
+      const total = lengths.reduce((a,b)=>a+b,0);
+      const spark = document.createElementNS(ns,'circle');
+      spark.setAttribute('class','traveler');
+      spark.setAttribute('r','4');
+      spark.dataset.direction = reverse?'back':'forward';
+      svg.append(spark);
+      const start = performance.now();
+      function tick(now) {
+        if (!field.isConnected) return;
+        const t = Math.min(1,Math.max(0,(now-start)/(reverse?460:600)));
+        let distance = total*(reverse?1-t:t);
+        let point;
+        lastEdges.forEach((path,i)=>{
+          const visible = Math.min(lengths[i],Math.max(0,distance));
+          path.style.strokeDasharray = visible+' '+(lengths[i]+1);
+          if (!point && distance<=lengths[i]) point=path.getPointAtLength(visible);
+          distance -= lengths[i];
+        });
+        point ??= lastEdges.at(-1).getPointAtLength(lengths.at(-1));
+        spark.setAttribute('cx',point.x); spark.setAttribute('cy',point.y);
+        if (t<1) frame=requestAnimationFrame(tick);
+        else { spark.remove(); finished?.(); }
+      }
+      tick(start);
+    }
+    const buttons = panel.querySelectorAll('.pc-guide-choices button');
+    buttons.forEach((button,index)=>{
+      function preview(value) {
+        if (rewinding || hovered===value) return;
+        hovered=value;
+        moving=false;
+        plot();
+      }
+      for (const event of ['pointerenter','focus']) button.addEventListener(event,()=>preview(index));
+      for (const event of ['pointerleave','blur']) button.addEventListener(event,()=>preview(null));
     });
-    observer = new ResizeObserver(plot);
+    plot();
+    let size = field.clientWidth+'x'+field.clientHeight;
+    observer = new ResizeObserver(()=>{
+      const next = field.clientWidth+'x'+field.clientHeight;
+      if (size!==next && !rewinding) { size=next; plot(); }
+    });
     observer.observe(field);
+    const focusNode = points[current] || (previous.at(-1) ?? chips.os[0]);
+    if (scroller.scrollWidth>scroller.clientWidth) {
+      scroller.scrollLeft = Math.max(0,focusNode.offsetLeft - scroller.clientWidth/2 + focusNode.offsetWidth/2);
+    }
+    return () => {
+      if (rewinding) return;
+      rewinding = true;
+      panel.querySelector('.pc-controls').inert = true;
+      play(true,()=>{ trail.pop(); render(); });
+    };
   }
   function render(moving = false) {
     observer?.disconnect();
@@ -162,10 +226,10 @@
     }
     if (trail.length) {
       const nav = add('div','',panel,'pc-guide-navigation pc-guide-actions');
-      control('一つ戻る',nav,()=>{ trail.pop(); render(); });
+      control('一つ戻る',nav,()=>rewind());
       if (trail.length>1) control('最初から',nav,()=>{ trail.length=0; render(); });
     }
-    drawMap(step,current,moving);
+    const rewind = drawMap(step,current,moving);
     title.tabIndex=-1;
     title.focus();
   }

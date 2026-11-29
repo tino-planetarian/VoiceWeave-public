@@ -99,9 +99,6 @@ body:has(.pc-guide[open]) { overflow:hidden; }
 .route-field path.active { opacity:1; stroke:#61ffe0; stroke-width:2.6; filter:drop-shadow(0 0 3px #47ffd5); }
 .route-field circle { fill:#effff6; filter:drop-shadow(0 0 5px #39ffd3); }
 .route-column { display:grid; gap:8px; min-width:0; }
-.route-column:nth-of-type(2) { margin-top:52px; }
-.route-column:nth-of-type(3) { margin-top:100px; }
-.route-column:nth-of-type(4) { margin-top:146px; }
 .route-junction,.route-caption { color:#b8d4e6; font-size:.84rem; letter-spacing:.06em; }
 .route-junction { border-bottom:1px solid #7296a6; background:#102438; padding:4px 6px; }
 .route-junction.here { color:#8affdd; border-color:#68ffe1; }
@@ -120,17 +117,15 @@ body:has(.pc-guide[open]) { overflow:hidden; }
 .route-goal.here small:last-child { color:#ffe3a4; }
 .pc-guide-result { border-top:3px solid #519eaa; }
 @media(min-width:1020px) { .pc-guide #pc-guide-step { grid-template-columns:minmax(240px,.72fr) minmax(0,2.5fr); } }
+.route-scroll { overflow-x:auto; overscroll-behavior-x:contain; }
+.route-field { min-width:640px; padding-left:16px; padding-bottom:30px; }
+.route-field path.possible { opacity:.45; }
 @media(max-width:760px) {
-  .route-field { grid-template-columns:minmax(0,1fr) minmax(0,1.18fr); gap:13px 26px; }
-  .route-column:nth-of-type(n) { grid-column:1; margin:0; gap:4px; }
-  .route-column.route-goals { grid-column:2; grid-row:1/span 4; align-self:stretch; align-content:space-around; }
-  .route-option { padding:3px 6px; }
+  .route-field { gap:20px; }
 }
 @media(prefers-reduced-motion:no-preference) {
-  .route-field path.travel { stroke-dasharray:1; animation:pc-travel .65s ease-out both; }
   .route-goal.here { animation:pc-land .85s ease-out; }
 }
-@keyframes pc-travel { from { stroke-dashoffset:1; } to { stroke-dashoffset:0; } }
 @keyframes pc-land { 55% { box-shadow:0 0 0 5px #ffd67a47,0 0 24px #ffda7780; } }
 .pc-guide button:focus-visible, .pc-guide summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .note strong, .warn strong { display: block; }
@@ -207,7 +202,7 @@ footer { color: var(--sub); font-size: 14px; padding: 24px 0 56px; text-align: c
     <div class="pc-guide-bar"><h3 id="pc-guide-title">自分のPCに合う設定を探す</h3><button type="button" id="pc-guide-close">閉じる ×</button></div>
     <div id="pc-guide-step"></div>
   </dialog>
-  <script src="./pc-guide.js?v=route-methods-1" defer></script>
+  <script src="./pc-guide.js?v=route-answers-2" defer></script>
   <h3>自分のPCを確かめる</h3>
   <p><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> でタスクマネージャーを開き、「パフォーマンス」を見ます。</p>
   <ul>
