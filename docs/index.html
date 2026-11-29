@@ -90,32 +90,48 @@ body:has(.pc-guide[open]) { overflow:hidden; }
 .pc-guide-bar h3 { margin:0; }
 .pc-guide #pc-guide-step { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; align-items:start; }
 .pc-controls { min-width:0; }
-.pc-route { min-width:0; margin:0; padding:clamp(12px,1.4vw,24px); border-radius:14px; color:#edf7ff; background-color:#101f37; background-image:radial-gradient(#334861 1px,transparent 1px); background-size:18px 18px; }
-.pc-route h4 { color:#fff; margin:0; }
-.pc-route p { margin:0 0 12px; color:#c1d3e9; font-size:.9rem; }
-.route-field { position:relative; isolation:isolate; }
+.pc-route { min-width:0; padding:clamp(14px,2vw,30px); overflow:hidden; border:1px solid #37567c; border-radius:18px; color:#edf7ff; background:radial-gradient(ellipse at 10% 0%,#174354 0,transparent 55%), radial-gradient(ellipse at 95% 100%,#313255 0,transparent 60%),#091728; box-shadow:inset 0 1px #8af5de45; }
+.pc-route h4 { margin:0; color:#fff; letter-spacing:.05em; }
+.pc-route p { color:#bdcfe1; font-size:.86rem; margin:4px 0 16px; }
+.route-field { position:relative; isolation:isolate; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)) minmax(125px,1.45fr); align-items:start; gap:clamp(12px,1.8vw,32px); padding:18px 2px; border-block:1px solid #46648170; background-image:radial-gradient(#739ab33b .8px,transparent .9px); background-size:13px 13px; }
 .route-field svg { position:absolute; inset:0; width:100%; height:100%; z-index:-1; pointer-events:none; }
-.route-field path { fill:none; stroke:#547087; stroke-width:1.4; }
-.route-field path.active { stroke:#72f1dd; stroke-width:2.6; }
-.pc-route ul { list-style:none; padding:0 0 0 18px; margin:0; }
-.pc-route li { padding:2px 0; }
-.pc-route li > span, .route-root { display:inline-block; position:relative; width:fit-content; background:#172b45; border:1px solid #46617b; border-radius:7px; padding:3px 7px; font-size:.84rem; line-height:1.4; }
-.pc-route b { margin-left:.45em; color:#d1e3fa; }
-.pc-route .chosen > span, .route-root { border-color:#63e7d5; color:#95fff1; background:#13383e; }
-.pc-route em { display:inline-block; color:#fff0b4; margin-left:.4em; font-size:.8em; font-style:normal; }
-.pc-route .arrived > span { border-color:#ffda76; }
-@media(min-width:1020px) {
-  .pc-guide #pc-guide-step { grid-template-columns:minmax(245px, .75fr) minmax(0,2.4fr); }
-  .pc-route ul { padding-left:20px; }
-  .pc-route li:has(> ul) { display:grid; grid-template-columns:minmax(84px, .4fr) minmax(0,1fr); align-items:center; }
-  .pc-route li:has(> ul) > ul { padding-left:0; }
+.route-field path { fill:none; stroke:#647d92; opacity:.6; stroke-width:1.2; }
+.route-field path.active { opacity:1; stroke:#61ffe0; stroke-width:2.6; filter:drop-shadow(0 0 3px #47ffd5); }
+.route-field circle { fill:#effff6; filter:drop-shadow(0 0 5px #39ffd3); }
+.route-column { display:grid; gap:8px; min-width:0; }
+.route-column:nth-of-type(2) { margin-top:52px; }
+.route-column:nth-of-type(3) { margin-top:100px; }
+.route-column:nth-of-type(4) { margin-top:146px; }
+.route-junction,.route-caption { color:#b8d4e6; font-size:.84rem; letter-spacing:.06em; }
+.route-junction { border-bottom:1px solid #7296a6; background:#102438; padding:4px 6px; }
+.route-junction.here { color:#8affdd; border-color:#68ffe1; }
+.route-option { display:block; padding:6px; color:#dbe8f6; background:#172b40; border:1px solid #456079; border-radius:4px 10px 4px 4px; font-size:.79rem; line-height:1.4; }
+.route-field path.preview { stroke:#c6a8ff; opacity:1; stroke-width:2; stroke-dasharray:4 3; }
+.route-field .preview:not(path) { outline:2px solid #c6a8ff; outline-offset:1px; }
+.route-option.chosen { color:#afffee; background:#123e42; border-color:#63e5cc; }
+.route-goal { display:flex; align-items:center; gap:8px; padding:8px; min-width:0; line-height:1.35; border-radius:10px; border:1px solid #566987; background:#192b43; }
+.route-goal b,.route-goal small { display:block; }
+.route-goal b { font-size:.92rem; }
+.route-goal small { color:#c0d3e7; font-size:.72rem; }
+.route-icon { color:#74efda; font-size:1.45rem; }
+.route-goal[data-goal="groq"] .route-icon { color:#bcb0ff; }
+.route-goal[data-goal="outside"],.route-goal[data-goal="check"] { background:#162434; }
+.route-goal.here { border-color:#ffcf69; box-shadow:0 0 15px #ffc45844,inset 3px 0 #ffd779; }
+.route-goal.here small:last-child { color:#ffe3a4; }
+.pc-guide-result { border-top:3px solid #519eaa; }
+@media(min-width:1020px) { .pc-guide #pc-guide-step { grid-template-columns:minmax(240px,.72fr) minmax(0,2.5fr); } }
+@media(max-width:760px) {
+  .route-field { grid-template-columns:minmax(0,1fr) minmax(0,1.18fr); gap:13px 26px; }
+  .route-column:nth-of-type(n) { grid-column:1; margin:0; gap:4px; }
+  .route-column.route-goals { grid-column:2; grid-row:1/span 4; align-self:stretch; align-content:space-around; }
+  .route-option { padding:3px 6px; }
 }
 @media(prefers-reduced-motion:no-preference) {
-  .route-field path.travel { stroke-dasharray:1; animation:pc-travel .56s ease-out both; }
-  .pc-route .arrived > span { animation:pc-land .65s ease-out .28s both; }
+  .route-field path.travel { stroke-dasharray:1; animation:pc-travel .65s ease-out both; }
+  .route-goal.here { animation:pc-land .85s ease-out; }
 }
 @keyframes pc-travel { from { stroke-dashoffset:1; } to { stroke-dashoffset:0; } }
-@keyframes pc-land { 50% { box-shadow:0 0 0 5px #79f4df45,0 0 18px #79f4df88; } }
+@keyframes pc-land { 55% { box-shadow:0 0 0 5px #ffd67a47,0 0 24px #ffda7780; } }
 .pc-guide button:focus-visible, .pc-guide summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .note strong, .warn strong { display: block; }
 table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 15px; }
@@ -191,7 +207,7 @@ footer { color: var(--sub); font-size: 14px; padding: 24px 0 56px; text-align: c
     <div class="pc-guide-bar"><h3 id="pc-guide-title">自分のPCに合う設定を探す</h3><button type="button" id="pc-guide-close">閉じる ×</button></div>
     <div id="pc-guide-step"></div>
   </dialog>
-  <script src="./pc-guide.js?v=route-map-2" defer></script>
+  <script src="./pc-guide.js?v=route-methods-1" defer></script>
   <h3>自分のPCを確かめる</h3>
   <p><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> でタスクマネージャーを開き、「パフォーマンス」を見ます。</p>
   <ul>
