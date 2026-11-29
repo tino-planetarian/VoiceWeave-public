@@ -19,13 +19,31 @@
     ['現在の配布版の動作条件外', 'Macなど対応外のOS、またはメモリ8GB未満。Windows 10 / 11（64ビット）とメモリ8GB以上が必要。'],
   ];
 
-  function currentLevel() {
-    const [os, audio, ram, gpu] = answers;
-    if (os === 1 || ram === 2) return 5;
-    if (os !== 0 || ram === 3 || gpu === 2) return null;
-    if (gpu === 0) return ram;
-    if (ram === 0) return 2;
-    return audio === 0 ? 3 : 4;
+  // Each branch uses the same choices for the question and the live route map.
+  const leaf = (rank, label) => ({rank, label});
+  const branch = (question, children) => ({question, children});
+  const pending = leaf(null, '確認待ち');
+  const audioChoice = (localRank, cloudRank) => branch(1, [
+    leaf(cloudRank, 'Groqで認識'), leaf(localRank, 'PC内で認識'), leaf(localRank, 'PC内で試す（暫定）'),
+  ]);
+  const tree = branch(0, [
+    branch(2, [
+      branch(3, [leaf(0, 'GPU高速化・PC内整形'), audioChoice(2, 2), pending]),
+      branch(3, [leaf(1, 'GPU高速化'), audioChoice(4, 3), pending]),
+      leaf(5, '必要メモリ未満'), pending,
+    ]),
+    leaf(5, 'Windows版のみ'), pending,
+  ]);
+  const trail = [];
+  const mapLabels = [
+    ['Windows', 'Mac', 'その他・不明'],
+    ['送信OK', '送らない', '未定'],
+    ['16GB以上', '8〜16GB未満', '8GB未満', '不明'],
+    ['NVIDIAあり', 'なし', '不明'],
+  ];
+
+  function currentNode() {
+    return trail.reduce((node, value) => node.children[value], tree);
   }
 
   function nextImprovement(level) {
@@ -43,32 +61,46 @@
       : 'まずメモリ8GB以上のWindows PCが必要です。PC内で使うなら16GB以上を目安にしてください。';
   }
 
-  function showLevels() {
-    const level = currentLevel();
+  function drawMap(active, screen) {
     const section = add('section', '');
-    section.className = 'pc-guide-levels';
-    const title = add('h4', '使える設定の全体図', section);
-    title.id = 'pc-guide-levels-title';
-    section.setAttribute('aria-labelledby', title.id);
-    const tentative = level === 4 && answers[1] === 2;
-    add('p', level === null
-      ? '現在地は確認待ちです。わかっている条件から、上の設定を案内しています。'
-      : 'あなたは6段階のうち ' + (level + 1) + ' 段階目' + (tentative ? '（暫定）' : '') + 'です。', section);
-    add('p', '1に近いほど、PC内で使える設定に余裕があります。録音を外に送るかは、使う場所のルールや希望に合わせて選べます。', section);
-    const list = add('ol', '', section);
-    levels.forEach(([name, condition], index) => {
-      const item = add('li', '', list);
-      add('strong', name, item);
-      if (index === level) {
-        item.setAttribute('aria-current', 'step');
-        const marker = add('span', tentative ? '暫定の現在地' : 'あなたの現在地', item);
-        marker.className = 'pc-guide-current';
-      }
-      add('p', condition, item);
-    });
-    const improvement = add('p', '', section);
-    add('strong', '次に確認・改善するとしたら', improvement);
-    add('span', nextImprovement(level), improvement);
+    section.className = 'pc-route';
+    add('h4', 'PC設定の分岐マップ', section);
+    const ranks = new Set();
+    function collect(node) {
+      if (node.children) node.children.forEach(collect);
+      else if (node.rank !== null) ranks.add(node.rank + 1);
+    }
+    collect(active);
+    const numbers = [...ranks].sort().join('・');
+    const status = active.children ? '現在の候補：段階 ' + numbers :
+      active.rank === null ? '現在地：条件の確認待ち' :
+      '到達：段階 ' + (active.rank + 1) + ' / 6' + (answers[1] === 2 ? '（暫定）' : '');
+    const position = add('strong', status, screen);
+    position.className = 'pc-guide-position';
+    screen.insertBefore(position, screen.querySelector('h4'));
+    add('p', '段階1に近いほどPC内で使える設定に余裕があります。色の付いた線が選んだルートです。', section);
+    function draw(node, parent, depth, onRoute) {
+      const list = add('ul', '', parent);
+      node.children.forEach((child, value) => {
+        const item = add('li', '', list);
+        const selected = onRoute && trail[depth] === value;
+        if (selected) item.className = 'chosen';
+        const line = add('span', mapLabels[node.question][value], item);
+        if (child.children) {
+          if (selected && depth + 1 === trail.length) add('em', 'ここまで回答', line);
+          draw(child, item, depth + 1, selected);
+        }
+        else {
+          const label = child.rank === null ? child.label : '段階' + (child.rank + 1) + '　' + child.label;
+          add('b', label, line);
+          if (selected) {
+            item.setAttribute('aria-current', 'step');
+            add('em', 'あなたの現在地', line);
+          }
+        }
+      });
+    }
+    draw(tree, section, 0, true);
   }
 
   function recommendation() {
@@ -96,12 +128,13 @@
 
   function render(moveFocus = true) {
     step.replaceChildren();
-    const done = answers.length === questions.length || (answers.length > 0 && answers[0] !== 0) || answers[2] === 2;
+    const node = currentNode();
+    const done = !node.children;
     const screen = add('div', '');
     screen.className = done ? 'pc-guide-screen pc-guide-result' : 'pc-guide-screen';
     const progress = add('progress', '', screen);
     progress.max = questions.length;
-    progress.value = done ? questions.length : answers.length + 1;
+    progress.value = done ? questions.length : trail.length + 1;
     progress.setAttribute('aria-label', done ? '回答完了' : '質問の進み具合');
     let heading;
     if (done) {
@@ -111,22 +144,24 @@
       if (answers[0] === 0 && answers[2] !== 2) {
         add('p', 'まずは書き起こしだけで試せます。文章も外に送りたくない場合は、クラウドの文章整形・作文はオフのままにします。これらを使うと、認識した文章が外部のAIに送られます。', screen);
       }
+      if (node.rank !== null) add('p', levels[node.rank][0] + '（段階' + (node.rank + 1) + '）', screen);
+      add('p', nextImprovement(node.rank), screen);
       if (link) add('a', '設定・導入の説明を見る', add('p', '', screen)).href = link;
     } else {
-      const [question, labels, hint] = questions[answers.length];
-      heading = add('h4', (answers.length + 1) + ' / ' + questions.length + '　' + question, screen);
+      const [question, labels, hint] = questions[node.question];
+      heading = add('h4', (trail.length + 1) + '問目　' + question, screen);
       if (hint) add('p', hint, screen);
       const choices = add('div', '', screen);
       choices.className = 'pc-guide-actions pc-guide-choices';
-      labels.forEach((label, value) => button(label, () => { answers.push(value); render(); }, choices));
+      labels.forEach((label, value) => button(label, () => { answers[node.question] = value; trail.push(value); render(); }, choices));
     }
-    if (answers.length) {
+    if (trail.length) {
       const controls = add('p', '');
       controls.className = 'pc-guide-actions pc-guide-navigation';
-      button('一つ戻る', () => { answers.pop(); render(); }, controls);
-      if (answers.length > 1) button('最初から', () => { answers.length = 0; render(); }, controls);
+      button('一つ戻る', () => { trail.pop(); delete answers[currentNode().question]; render(); }, controls);
+      if (trail.length > 1) button('最初から', () => { trail.length = 0; answers.length = 0; render(); }, controls);
     }
-    if (done) showLevels();
+    drawMap(node, screen);
     heading.tabIndex = -1;
     if (moveFocus) heading.focus();
   }

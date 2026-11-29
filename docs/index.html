@@ -80,13 +80,22 @@ figcaption { color: var(--sub); font-size: 14px; text-align: center; margin-top:
 }
 .pc-guide-navigation { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--key-edge); }
 .pc-guide-navigation button { color: var(--sub); }
-.pc-guide-levels { margin-top: 18px; padding-top: 10px; border-top: 1px solid var(--key-edge); }
-.pc-guide-levels ol { display: grid; gap: 6px; padding-left: 1.8em; }
-.pc-guide-levels li { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
-.pc-guide-levels li[aria-current] { border: 2px solid var(--accent); box-shadow: inset 4px 0 0 var(--accent); }
-.pc-guide-levels li p { margin: 3px 0 0; color: var(--sub); }
-.pc-guide-current { display: inline-block; margin-inline-start: 6px; padding: 0 7px; border-radius: 6px; background: #3655ba; color: #fff; font-size: .85em; }
-.pc-guide-levels > p > strong { display: block; }
+.pc-guide-position { display: block; margin-top: 10px; font-size: .92em; color: var(--accent); }
+.pc-route { margin-top: 16px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+.pc-route ul { list-style: none; padding: 0 0 0 1.1em; margin: 0; }
+.pc-route li { position: relative; border-left: 2px solid var(--key-edge); padding: 3px 0 3px .8em; color: var(--sub); }
+.pc-route li::before { content: ""; position: absolute; top: 1em; left: 0; width: .65em; border-top: 2px solid var(--key-edge); }
+.pc-route li.chosen, .pc-route li.chosen::before { border-color: var(--accent); }
+.pc-route li.chosen > span { color: var(--text); background: var(--accent-soft); font-weight: 700; }
+.pc-route li > span { display: inline-block; padding: 1px 4px; border-radius: 4px; }
+.pc-route b { margin-left: .6em; font-size: .9em; }
+.pc-route em { display: inline-block; padding: 0 5px; background: #3655ba; color: white; border-radius: 4px; font-style: normal; }
+@media (min-width: 800px) {
+  #pc-guide-step { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 10px 16px; align-items: start; align-content: start; }
+  #pc-guide-step .pc-route { grid-column: 2; grid-row: 1 / span 2; margin: 0; }
+  #pc-guide-step .pc-guide-navigation { grid-column: 1; align-self: start; margin: 0; }
+}
+@media (max-width: 500px) { .pc-route ul { padding-left: .45em; } }
 .pc-guide button:focus-visible, .pc-guide summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .note strong, .warn strong { display: block; }
 table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 15px; }
