@@ -56,6 +56,13 @@ figcaption { color: var(--sub); font-size: 14px; text-align: center; margin-top:
 .note, .warn { border-radius: 12px; padding: 12px 16px; margin: 16px 0; font-size: 15px; }
 .note { background: var(--accent-soft); }
 .warn { background: var(--warn-soft); }
+.pc-guide { margin: 18px 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--accent-soft); }
+.pc-guide summary { cursor: pointer; font-weight: 700; }
+.pc-guide h4 { margin: 12px 0 8px; font-size: 1.05em; }
+.pc-guide-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.pc-guide button { min-height: 44px; padding: 6px 12px; border: 1px solid var(--key-edge); border-radius: 8px; background: var(--card); color: var(--text); font: inherit; cursor: pointer; }
+.pc-guide button:hover { border-color: var(--accent); }
+.pc-guide button:focus-visible, .pc-guide summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .note strong, .warn strong { display: block; }
 table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 15px; }
 th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -124,7 +131,13 @@ footer { color: var(--sub); font-size: 14px; padding: 24px 0 56px; text-align: c
 
 <section class="chapter" id="fit">
   <h2><span class="num">✓</span>向いている人・向いているPC</h2>
-  <p>VoiceWeaveは、声の認識をこのPCの中で行います。そのため、<b>PCの性能で速さと安定が大きく変わります</b>。インストールの前に、自分のPCに合う使い方を確かめてください。</p>
+  <p>VoiceWeaveは、声の認識をPC内で行う方法と、外部サービスを使う方法を選べます。PC内で認識する場合は、<b>PCの性能で速さと安定が大きく変わります</b>。インストールの前に、自分のPCに合う使い方を確かめてください。</p>
+  <details class="pc-guide" id="pc-guide" hidden>
+    <summary><strong>自分のPCに合う設定を探す</strong></summary>
+    <p>質問に一つずつ答えると、最初に試す設定がわかります。回答はこのページ内で処理します。</p>
+    <div id="pc-guide-step"></div>
+  </details>
+  <script src="./pc-guide.js" defer></script>
   <h3>自分のPCを確かめる</h3>
   <p><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> でタスクマネージャーを開き、「パフォーマンス」を見ます。</p>
   <ul>
