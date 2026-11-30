@@ -18,6 +18,9 @@ pub enum CaptureStopReason {
     User,
     MaxDuration,
     Fault,
+    /// Stopped at a gap in the middle of the recording (an Xrun). The audio up to it is
+    /// kept; the result is copied only, never typed.
+    Gap,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,7 +183,9 @@ fn finish(
     outgoing: &SyncSender<CaptureEvent>,
     level_bits: &AtomicU32,
 ) -> bool {
-    let reason = if capture.has_capture_fault() {
+    let reason = if capture.has_gap_only() {
+        CaptureStopReason::Gap
+    } else if capture.has_capture_fault() {
         CaptureStopReason::Fault
     } else if capture.max_duration_reached() {
         CaptureStopReason::MaxDuration

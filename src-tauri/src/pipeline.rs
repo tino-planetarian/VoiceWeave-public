@@ -1176,8 +1176,9 @@ enum Transcription {
     Disconnected,
 }
 
-/// Set when the PC was locked (or slept) during this session: the result is copied to the
-/// clipboard and not typed. Cleared when the next session starts.
+/// Set when the PC was locked (or slept) during this session, or the recording stopped at
+/// a gap in the audio: the result is copied to the clipboard and not typed. Cleared when
+/// the next session starts.
 static COPY_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 async fn deliver(
@@ -1187,7 +1188,8 @@ async fn deliver(
     cancellation: Arc<AtomicU64>,
     expected_generation: u64,
 ) -> Result<DeliveryOutcome, ()> {
-    let target = target.filter(|_| !COPY_ONLY.load(Ordering::Acquire));
+    let copy_only = COPY_ONLY.load(Ordering::Acquire);
+    let target = target.filter(|_| !copy_only);
     let outcome = tokio::task::spawn_blocking(move || {
         input::deliver_cancellable(&text, target, &cancellation, expected_generation)
     })
@@ -1200,6 +1202,10 @@ async fn deliver(
         Ok(DeliveryOutcome::CopiedOnly(CopiedReason::Cancelled)) => outcome_notice(
             app,
             "入力を取り消しました。結果はクリップボードと直前の結果にあります",
+        ),
+        Ok(DeliveryOutcome::CopiedOnly(CopiedReason::NoTarget)) if copy_only => outcome_notice(
+            app,
+            "結果をクリップボードにコピーしました（入力はしていません）。確かめてからCtrl+Vで貼り付けてください",
         ),
         Ok(DeliveryOutcome::CopiedOnly(_)) => outcome_notice(
             app,
@@ -1545,7 +1551,29 @@ async fn on_capture_event(event: CaptureEvent, context: PipelineContext<'_>) -> 
                 return true;
             }
             gate.store(BUSY, Ordering::Release);
-            if reason == CaptureStopReason::MaxDuration {
+            if reason == CaptureStopReason::Gap || audio.mid_xrun {
+                // Words near the gap may be missing: the result is only copied, never
+                // typed, so the user reads it before pasting. Kept as the last error so
+                // the diagnostics still show where the gap happened.
+                COPY_ONLY.store(true, Ordering::Release);
+                diagnostic_failure_at(
+                    app,
+                    metrics,
+                    FailureStage::CaptureStream,
+                    FailureCode::AudioStream,
+                    diagnostics.stream_error_kind,
+                    diagnostics
+                        .fault_position
+                        .map(
+                            |(callback, audio_ms, xruns)| crate::diagnostics::FaultPosition {
+                                callback,
+                                audio_ms,
+                                xruns,
+                            },
+                        ),
+                );
+                notice(app, "録音中に音声が途切れたため、録音を止めました。途切れるまでの部分を認識し、入力はせずクリップボードにコピーします");
+            } else if reason == CaptureStopReason::MaxDuration {
                 notice(app, "300秒の上限で録音を停止しました。認識中です");
             } else {
                 notice(app, "録音を停止しました。認識中です");

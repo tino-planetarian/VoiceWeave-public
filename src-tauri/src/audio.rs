@@ -75,6 +75,11 @@ struct Shared {
     priority_boosted: AtomicBool,
     frame_count: AtomicUsize,
     failed: AtomicBool,
+    /// An Xrun after the start-up window: the audio has a short gap. The recording stops
+    /// (`failed`), but what was captured is kept for a clipboard-only result.
+    mid_xrun: AtomicBool,
+    /// A failure other than an Xrun (device lost, sample append failed): nothing is kept.
+    hard_fault: AtomicBool,
     startup_xruns: AtomicUsize,
     /// Every Xrun the backend reported, tolerated or not.
     xruns: AtomicUsize,
@@ -263,6 +268,7 @@ fn consume<T: CaptureSample>(data: &[T], shared: &Shared, carry: &mut Vec<f32>) 
     }
     let data = &data[..captured * shared.channels];
     if !T::append(&mut samples, data) {
+        shared.hard_fault.store(true, Ordering::Release);
         shared.failed.store(true, Ordering::Release);
         return;
     }
@@ -293,6 +299,16 @@ fn consume<T: CaptureSample>(data: &[T], shared: &Shared, carry: &mut Vec<f32>) 
     }
 }
 
+/// The recording failed only because of gaps (Xruns) after the start: the captured audio
+/// is whole apart from them and can be recognized for a clipboard-only result. Any other
+/// failure, or lost samples (overflow), keeps the recording failed.
+fn gap_only(shared: &Shared) -> bool {
+    shared.failed.load(Ordering::Acquire)
+        && shared.mid_xrun.load(Ordering::Acquire)
+        && !shared.hard_fault.load(Ordering::Acquire)
+        && !shared.overflow.load(Ordering::Acquire)
+}
+
 fn mark_stream_error(shared: &Shared, kind: cpal::ErrorKind) {
     if kind == cpal::ErrorKind::Xrun {
         shared.xruns.fetch_add(1, Ordering::AcqRel);
@@ -319,6 +335,11 @@ fn mark_stream_error(shared: &Shared, kind: cpal::ErrorKind) {
                 shared.frame_count.load(Ordering::Acquire),
                 Ordering::Release,
             );
+        }
+        if kind == cpal::ErrorKind::Xrun {
+            shared.mid_xrun.store(true, Ordering::Release);
+        } else {
+            shared.hard_fault.store(true, Ordering::Release);
         }
         shared.failed.store(true, Ordering::Release);
     }
@@ -386,6 +407,9 @@ impl AudioTap {
 pub struct CapturedAudio {
     pub samples: Vec<f32>,
     pub startup_xrun: bool,
+    /// The recording stopped at a gap in the middle (an Xrun): the result must only be
+    /// copied, never typed, since words near the gap may be missing.
+    pub mid_xrun: bool,
     pub max_duration_reached: bool,
 }
 
@@ -486,6 +510,8 @@ impl AudioCapture {
             priority_boosted: AtomicBool::new(false),
             frame_count: AtomicUsize::new(0),
             failed: AtomicBool::new(false),
+            mid_xrun: AtomicBool::new(false),
+            hard_fault: AtomicBool::new(false),
             startup_xruns: AtomicUsize::new(0),
             xruns: AtomicUsize::new(0),
             fault_callback: AtomicUsize::new(usize::MAX),
@@ -542,6 +568,11 @@ impl AudioCapture {
         self.shared.failed.load(Ordering::Acquire) || self.shared.overflow.load(Ordering::Acquire)
     }
 
+    /// The only fault is a gap in the middle (Xrun): the audio up to now is kept.
+    pub fn has_gap_only(&self) -> bool {
+        gap_only(&self.shared)
+    }
+
     /// Whether the capture thread was promoted. Meaningful once a callback has run.
     pub fn priority_boosted(&self) -> bool {
         self.shared.priority_boosted.load(Ordering::Acquire)
@@ -593,7 +624,7 @@ impl AudioCapture {
         let stream_stop_ms = elapsed_ms(began);
         let conversion = Instant::now();
         let result = (|| {
-            if self.shared.failed.load(Ordering::Acquire) {
+            if self.shared.failed.load(Ordering::Acquire) && !gap_only(&self.shared) {
                 return Err(AudioError::CaptureFailed);
             }
             if self.shared.overflow.load(Ordering::Acquire) {
@@ -612,6 +643,7 @@ impl AudioCapture {
             Ok(CapturedAudio {
                 samples,
                 startup_xrun: self.shared.startup_xruns.load(Ordering::Acquire) != 0,
+                mid_xrun: self.shared.mid_xrun.load(Ordering::Acquire),
                 max_duration_reached: self.shared.max_duration_reached.load(Ordering::Acquire),
             })
         })();
@@ -716,6 +748,8 @@ mod tests {
             priority_boosted: AtomicBool::new(false),
             frame_count: AtomicUsize::new(0),
             failed: AtomicBool::new(false),
+            mid_xrun: AtomicBool::new(false),
+            hard_fault: AtomicBool::new(false),
             startup_xruns: AtomicUsize::new(0),
             xruns: AtomicUsize::new(0),
             fault_callback: AtomicUsize::new(usize::MAX),
@@ -736,6 +770,15 @@ mod tests {
         shared.callback_count.store(1, Ordering::Release);
         mark_stream_error(&shared, cpal::ErrorKind::Xrun);
         assert!(shared.failed.load(Ordering::Acquire));
+        // A gap in the middle: the audio is kept for a clipboard-only result.
+        assert!(gap_only(&shared));
+
+        // Lost samples or any other stream error: nothing is kept.
+        shared.overflow.store(true, Ordering::Release);
+        assert!(!gap_only(&shared));
+        shared.overflow.store(false, Ordering::Release);
+        mark_stream_error(&shared, cpal::ErrorKind::DeviceNotAvailable);
+        assert!(!gap_only(&shared));
     }
 
     #[test]
@@ -749,6 +792,8 @@ mod tests {
             priority_boosted: AtomicBool::new(false),
             frame_count: AtomicUsize::new(0),
             failed: AtomicBool::new(false),
+            mid_xrun: AtomicBool::new(false),
+            hard_fault: AtomicBool::new(false),
             startup_xruns: AtomicUsize::new(0),
             xruns: AtomicUsize::new(0),
             fault_callback: AtomicUsize::new(usize::MAX),
@@ -784,6 +829,8 @@ mod tests {
             priority_boosted: AtomicBool::new(false),
             frame_count: AtomicUsize::new(0),
             failed: AtomicBool::new(false),
+            mid_xrun: AtomicBool::new(false),
+            hard_fault: AtomicBool::new(false),
             startup_xruns: AtomicUsize::new(0),
             xruns: AtomicUsize::new(0),
             fault_callback: AtomicUsize::new(usize::MAX),
@@ -814,6 +861,8 @@ mod tests {
             priority_boosted: AtomicBool::new(false),
             frame_count: AtomicUsize::new(0),
             failed: AtomicBool::new(false),
+            mid_xrun: AtomicBool::new(false),
+            hard_fault: AtomicBool::new(false),
             startup_xruns: AtomicUsize::new(0),
             xruns: AtomicUsize::new(0),
             fault_callback: AtomicUsize::new(usize::MAX),
@@ -847,6 +896,8 @@ mod tests {
             priority_boosted: AtomicBool::new(false),
             frame_count: AtomicUsize::new(0),
             failed: AtomicBool::new(false),
+            mid_xrun: AtomicBool::new(false),
+            hard_fault: AtomicBool::new(false),
             startup_xruns: AtomicUsize::new(0),
             xruns: AtomicUsize::new(0),
             fault_callback: AtomicUsize::new(usize::MAX),
@@ -882,6 +933,8 @@ mod tests {
             priority_boosted: AtomicBool::new(false),
             frame_count: AtomicUsize::new(0),
             failed: AtomicBool::new(false),
+            mid_xrun: AtomicBool::new(false),
+            hard_fault: AtomicBool::new(false),
             startup_xruns: AtomicUsize::new(0),
             xruns: AtomicUsize::new(0),
             fault_callback: AtomicUsize::new(usize::MAX),
@@ -918,6 +971,8 @@ mod tests {
             priority_boosted: AtomicBool::new(false),
             frame_count: AtomicUsize::new(0),
             failed: AtomicBool::new(false),
+            mid_xrun: AtomicBool::new(false),
+            hard_fault: AtomicBool::new(false),
             startup_xruns: AtomicUsize::new(0),
             xruns: AtomicUsize::new(0),
             fault_callback: AtomicUsize::new(usize::MAX),
@@ -966,6 +1021,8 @@ mod tests {
             priority_boosted: AtomicBool::new(false),
             frame_count: AtomicUsize::new(0),
             failed: AtomicBool::new(false),
+            mid_xrun: AtomicBool::new(false),
+            hard_fault: AtomicBool::new(false),
             startup_xruns: AtomicUsize::new(0),
             xruns: AtomicUsize::new(0),
             fault_callback: AtomicUsize::new(usize::MAX),
