@@ -142,7 +142,7 @@
         // Route past skipped questions in the clear strip below the choices.
         const skip = from && from.parentElement.nextElementSibling !== to.parentElement;
         const d = skip ? 'M '+x+' '+y+' h 9 V '+bottom+' H '+(tx-10)+' V '+ty+' H '+tx
-          : 'M '+x+' '+y+' C '+mid+' '+y+' '+mid+' '+ty+' '+tx+' '+ty;
+          : 'M '+x+' '+y+' H '+mid+' V '+ty+' H '+tx;
         const path = document.createElementNS(ns,'path');
         path.setAttribute('d',d);
         path.setAttribute('class',kind);
