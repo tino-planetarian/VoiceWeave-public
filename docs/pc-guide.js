@@ -41,16 +41,17 @@
     const hasNvidia = trail.some(answer => answer.id === 'gpu' && answer.index === 0);
     return question === 'send' && hasNvidia ? 'turbo' : target;
   }
-  function otherSettings(primary) {
-    if (!outcomes[primary][1]) return [];
+  function recommendations(primary) {
+    if (!outcomes[primary]?.[1]) return {best: [], others: []};
     const hasMemory = trail.some(answer => answer.id === 'ram' && answer.index === 0);
     const canSend = trail.some(answer => answer.id === 'send' && answer.index === 0);
     if (primary === 'turbo') {
-      const options = hasMemory ? ['accuracy', 'parakeet'] : ['parakeet'];
+      const best = hasMemory ? ['turbo', 'accuracy'] : ['turbo'];
+      const options = ['parakeet'];
       if (canSend) options.push('groq');
-      return options;
+      return {best, others: options};
     }
-    return primary === 'groq' ? ['parakeet'] : [];
+    return {best: [primary], others: primary === 'groq' ? ['parakeet'] : []};
   }
   function advice(id) {
     const memory = trail.find(s => s.id === 'ram')?.index;
@@ -67,7 +68,8 @@
       case 'check': return [questions[last.id][2], '確認できたら「一つ戻る」で回答を選び直せます。'];
     }
   }
-  function drawMap(panel, current, alternatives, moving) {
+  const priorities = {turbo: '速さ重視', accuracy: '精度重視'};
+  function drawMap(panel, current, best, alternatives, moving) {
     const map = add('section', '', panel, 'pc-route');
     add('h4', 'PC設定の分岐マップ', map);
     add('p', '光る線の先が、回答に合うおすすめです。ほかに選べる設定も表示します。', map);
@@ -97,11 +99,11 @@
       add('span', icon, goal, 'route-icon').setAttribute('aria-hidden','true');
       const label = add('div', '', goal);
       add('b', name, label);
-      if (mode) add('small', mode, label);
-      if (id === current) {
+      if (mode) add('small', best.length > 1 && best.includes(id) ? priorities[id] : mode, label);
+      if (id === current || best.includes(id)) {
         goal.classList.add('here');
-        goal.setAttribute('aria-current','step');
-        add('small', mode ? '★ 特におすすめ' : '◆ あなたの到達点', label, 'goal-status');
+        if (best.length < 2) goal.setAttribute('aria-current','step');
+        add('small', mode ? '★ 一番おすすめ' : '◆ あなたの到達点', label, 'goal-status');
       } else if (alternatives.includes(id)) {
         goal.classList.add('available');
         add('small', '✓ 利用できます', label, 'goal-status');
@@ -158,6 +160,9 @@
       }
       previous.forEach((chip,i)=>connect(previous[i-1],chip,'active'));
       for (const id of alternatives) connect(previous.at(-1), points[id], 'alternative-route');
+      for (const id of best) {
+        if (id !== current) connect(previous.at(-1), points[id], 'best-route');
+      }
       if (points[current]) connect(previous.at(-1),points[current],'active');
       if (moving && !rewinding) {
         moving = false;
@@ -240,7 +245,7 @@
     observer?.disconnect();
     step.replaceChildren();
     const current = trail.at(-1)?.target ?? 'os';
-    const alternatives = outcomes[current] ? otherSettings(current) : [];
+    const {best, others: alternatives} = recommendations(current);
     const panel = add('div','',step,'pc-controls');
     const screen = add('div','',panel,'pc-guide-screen');
     let title;
@@ -257,11 +262,21 @@
     } else {
       const [name,mode,,link] = outcomes[current];
       screen.classList.add('pc-guide-result');
-      add('small', mode ? 'まず試す設定' : '導入の前に', screen, 'pc-guide-position');
-      title = add('h4',name,screen);
-      if (mode) add('strong', mode, screen);
-      for (const line of advice(current)) if (line) add('p',line,screen);
-      add('a','設定・導入の説明を見る',screen).href = link;
+      if (best.length > 1) {
+        title = add('h4', '一番おすすめの2つ', screen);
+        for (const id of best) {
+          const card = add('section', '', screen, 'pc-guide-alternative');
+          add('small', priorities[id], card);
+          add('a', outcomes[id][0], card).href = outcomes[id][3];
+          for (const line of advice(id)) if (line) add('p', line, card);
+        }
+      } else {
+        add('small', mode ? '一番おすすめ' : '導入の前に', screen, 'pc-guide-position');
+        title = add('h4',name,screen);
+        if (mode) add('strong', mode, screen);
+        for (const line of advice(current)) if (line) add('p',line,screen);
+        add('a','設定・導入の説明を見る',screen).href = link;
+      }
       if (alternatives.length) {
         const group = add('section', '', screen, 'pc-guide-alternatives');
         add('h5', 'ほかに選べる設定', group);
@@ -279,7 +294,7 @@
       control('一つ戻る',nav,()=>rewind());
       if (trail.length>1) control('最初から',nav,()=>{ trail.length=0; render(); });
     }
-    const rewind = drawMap(step,current,alternatives,moving);
+    const rewind = drawMap(step,current,best,alternatives,moving);
     title.tabIndex=-1;
     title.focus();
   }
