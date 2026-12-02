@@ -8,7 +8,7 @@
     ram: ['メモリ', 'メモリはどれくらいですか？', 'タスクマネージャーの「パフォーマンス」→「メモリ」で確認できます。', [
       ['16GB以上', '16GB以上', 'gpu'], ['8GB以上・16GB未満', '8〜16GB未満', 'gpu'], ['8GB未満', '8GB未満', 'outside'], ['わからない', '不明', 'check']]],
     gpu: ['GPU', 'NVIDIAのGPUはありますか？', 'タスクマネージャーの「パフォーマンス」→「GPU」で、名前にNVIDIAとあるか確認します。', [
-      ['ある', 'NVIDIAあり', 'turbo'], ['ない', 'なし', 'send'], ['わからない', '不明', 'check']]],
+      ['ある', 'NVIDIAあり', 'send'], ['ない', 'なし', 'send'], ['わからない', '不明', 'check']]],
     send: ['録音の送信', '録音した声を外部サービスに送ってもよいですか？', 'Groqを使う場合、録音をインターネット経由で送ります。', [
       ['送ってよい', '送信OK', 'groq'], ['送らない', '送らない', 'parakeet'], ['まだ決めていない', '未定', 'parakeet']]]
   };
@@ -16,6 +16,7 @@
     turbo: ['標準（turbo）', 'PC内・GPU高速化', '◈', '#first'],
     groq: ['Groq', 'クラウドで認識', '☁', '#groq'],
     parakeet: ['Parakeet 日本語', 'PC内・CPUで認識', '≋', '#first'],
+    accuracy: ['高精度（large-v3）', 'PC内・精度重視', '◎', '#first'],
     outside: ['動作条件外', '', '⊘', '#install'],
     check: ['条件を確認', '', '⌕', '#install']
   };
@@ -34,12 +35,28 @@
     el.onclick = action;
     return el;
   }
+  function nextTarget(question, target) {
+    const hasNvidia = trail.some(answer => answer.id === 'gpu' && answer.index === 0);
+    return question === 'send' && hasNvidia ? 'turbo' : target;
+  }
+  function otherSettings(primary) {
+    if (!outcomes[primary][1]) return [];
+    const hasMemory = trail.some(answer => answer.id === 'ram' && answer.index === 0);
+    const canSend = trail.some(answer => answer.id === 'send' && answer.index === 0);
+    if (primary === 'turbo') {
+      const options = hasMemory ? ['accuracy', 'parakeet'] : ['parakeet'];
+      if (canSend) options.push('groq');
+      return options;
+    }
+    return primary === 'groq' ? ['parakeet'] : [];
+  }
   function advice(id) {
     const memory = trail.find(s => s.id === 'ram')?.index;
     const last = trail.at(-1);
     switch (id) {
       case 'turbo': return ['「PC内で認識」で「標準（turbo）」を選び、GPU高速化を有効にします。録音はPC内で処理します。',
         memory === 0 ? '文章も整えたいときは、PC内で行うAI整形も選べます。' : 'まずは書き起こしから。ほかのアプリを閉じると、使えるメモリに余裕ができます。'];
+      case 'accuracy': return ['文字起こしの精度を優先するときの候補です。標準より処理に時間がかかり、メモリ消費も増えます。約3GBの追加モデルが必要です。'];
       case 'groq': return ['「クラウドで認識」を選び、GroqのAPIキーを登録します。録音はGroqに送信されるため、インターネット接続が必要です。',
         ''];
       case 'parakeet': return [last.index === 2 ? '送信するか決めるまでは、録音をPC内で処理できます。「PC内で認識」の「Parakeet 日本語」を選びます。' : '「PC内で認識」の「Parakeet 日本語」を選ぶと、録音を外に送らずに書き起こせます。',
@@ -48,10 +65,10 @@
       case 'check': return [questions[last.id][2], '確認できたら「一つ戻る」で回答を選び直せます。'];
     }
   }
-  function drawMap(panel, current, moving) {
+  function drawMap(panel, current, alternatives, moving) {
     const map = add('section', '', panel, 'pc-route');
     add('h4', 'PC設定の分岐マップ', map);
-    add('p', '光る線があなたのルートです。枝の合流先で、使う設定が決まります。', map);
+    add('p', '光る線の先が、回答に合うおすすめです。ほかに選べる設定も表示します。', map);
     const scroller = add('div', '', map, 'route-scroll');
     const field = add('div', '', scroller, 'route-field');
     const points = {};
@@ -82,7 +99,10 @@
       if (id === current) {
         goal.classList.add('here');
         goal.setAttribute('aria-current','step');
-        add('small','◆ あなたの到達点',label);
+        add('small', mode ? '◆ まず試す設定' : '◆ あなたの到達点', label);
+      } else if (alternatives.includes(id)) {
+        goal.classList.add('available');
+        add('small', 'ほかの候補', label);
       }
       points[id] = goal;
     }
@@ -129,7 +149,7 @@
       if (questions[current]) {
         chips[current].forEach((chip,index)=>{
           connect(previous.at(-1),chip,index===hovered?'preview':'possible');
-          const next = questions[current][3][index][2];
+          const next = nextTarget(current, questions[current][3][index][2]);
           if (index===hovered && points[next]) connect(chip,points[next],'preview');
         });
       }
@@ -204,6 +224,7 @@
     observer?.disconnect();
     step.replaceChildren();
     const current = trail.at(-1)?.target ?? 'os';
+    const alternatives = outcomes[current] ? otherSettings(current) : [];
     const panel = add('div','',step,'pc-controls');
     const screen = add('div','',panel,'pc-guide-screen');
     let title;
@@ -214,22 +235,35 @@
       add('p',hint,screen);
       const choices = add('div','',screen,'pc-guide-actions pc-guide-choices');
       options.forEach(([label,,target],index) => control(label,choices,()=>{
-        trail.push({id:current,index,target}); render(true);
+        trail.push({id: current, index, target: nextTarget(current, target)});
+        render(true);
       }));
     } else {
       const [name,mode,,link] = outcomes[current];
       screen.classList.add('pc-guide-result');
-      add('small',mode || '導入の前に',screen,'pc-guide-position');
+      add('small', mode ? 'まず試す設定' : '導入の前に', screen, 'pc-guide-position');
       title = add('h4',name,screen);
+      if (mode) add('strong', mode, screen);
       for (const line of advice(current)) if (line) add('p',line,screen);
       add('a','設定・導入の説明を見る',screen).href = link;
+      if (alternatives.length) {
+        const group = add('section', '', screen, 'pc-guide-alternatives');
+        add('h5', 'ほかに選べる設定', group);
+        for (const id of alternatives) {
+          const [option, location, , guideLink] = outcomes[id];
+          const card = add('div', '', group, 'pc-guide-alternative');
+          add('a', option, card).href = guideLink;
+          add('small', location, card);
+          for (const line of advice(id)) if (line) add('p', line, card);
+        }
+      }
     }
     if (trail.length) {
       const nav = add('div','',panel,'pc-guide-navigation pc-guide-actions');
       control('一つ戻る',nav,()=>rewind());
       if (trail.length>1) control('最初から',nav,()=>{ trail.length=0; render(); });
     }
-    const rewind = drawMap(step,current,moving);
+    const rewind = drawMap(step,current,alternatives,moving);
     title.tabIndex=-1;
     title.focus();
   }

@@ -71,6 +71,14 @@ figcaption { color: var(--sub); font-size: 14px; text-align: center; margin-top:
 .pc-guide-screen progress { display: block; width: 100%; max-width: 24rem; height: 12px; accent-color: var(--accent); }
 .pc-guide-screen { border: 1px solid var(--line); padding: 12px 14px; border-radius: 12px; background: var(--card); }
 .pc-guide-result { border: 1px solid var(--accent); }
+.pc-guide-alternatives { margin-top: 18px; padding-top: 10px; border-top: 1px solid var(--line); }
+.pc-guide-alternatives h5 { margin: 0 0 8px; font-size: 1rem; }
+.pc-guide-alternative { padding: 8px 10px; margin-top: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-tint); }
+.pc-guide-alternative a { font-weight: 700; }
+.pc-guide-alternative small { display: block; color: var(--sub); }
+.pc-guide-alternative p { margin: 4px 0 0; font-size: .9rem; }
+.route-goal.available { border-color: #74efda; }
+.route-goal.available small:last-child { color: #95f2df; }
 .pc-guide-result h4 { font-size: clamp(1.15rem, 3vw, 1.35rem); }
 .pc-guide-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
 .pc-guide-choices button { padding-block: 11px; background: #3655ba; color: #fff; border-color: #3655ba; font-weight: 650; }
@@ -210,7 +218,7 @@ footer { color: var(--sub); font-size: 14px; padding: 24px 0 56px; text-align: c
     <div class="pc-guide-bar"><h3 id="pc-guide-title">自分のPCに合う設定を探す</h3><button type="button" id="pc-guide-close">閉じる ×</button></div>
     <div id="pc-guide-step"></div>
   </dialog>
-  <script src="./pc-guide.js?v=route-answers-2" defer></script>
+  <script src="./pc-guide.js?v=multiple-settings-1" defer></script>
   <h3>自分のPCを確かめる</h3>
   <p><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> でタスクマネージャーを開き、「パフォーマンス」を見ます。</p>
   <ul>
