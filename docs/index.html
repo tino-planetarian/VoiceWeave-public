@@ -128,11 +128,18 @@ body:has(.pc-guide[open]) { overflow:hidden; }
 .route-goal[data-goal="groq"] .route-icon { color:#bcb0ff; }
 .route-goal[data-goal="outside"],.route-goal[data-goal="check"] { background:#162434; }
 .route-goal.here { border-color:#ffcf69; box-shadow:0 0 15px #ffc45844,inset 3px 0 #ffd779; }
-.route-goal.available { background:#174840; border:2px solid #80e5be; }
+.route-goal.available { background:#1c3a36; border-color:#579b87; }
 .route-goal.here { background:#44371f; }
+.route-goal.here:not([data-goal="outside"], [data-goal="check"]) {
+  background:linear-gradient(125deg, #fff6af, #ffd451);
+  border-color:#fff4a4;
+  color:#2d230b;
+}
+.route-goal.here:not([data-goal="outside"], [data-goal="check"]) :is(.route-icon, small) { color:#493506; }
 .route-goal .goal-status { display:inline-block; font-weight:700; padding:2px 7px; border-radius:5px; margin-top:4px; }
-.route-goal.available .goal-status { background:#a4f0d2; color:#13382e; }
+.route-goal.available .goal-status { background:#345e52; color:#d1f8e8; }
 .route-goal.here .goal-status { background:#ffda85; color:#422f0a; }
+.route-goal.here:not([data-goal="outside"], [data-goal="check"]) .goal-status { background:#392a0c; color:#fff4b2; }
 .route-field path.alternative-route { stroke:#86ebbf; stroke-dasharray:4 4; opacity:.95; stroke-width:2; }
 .pc-guide-result { border-top:3px solid #519eaa; }
 @media(min-width:1020px) { .pc-guide #pc-guide-step { grid-template-columns:minmax(240px,.72fr) minmax(0,2.5fr); } }
