@@ -77,8 +77,8 @@ figcaption { color: var(--sub); font-size: 14px; text-align: center; margin-top:
 .pc-guide-alternative a { font-weight: 700; }
 .pc-guide-alternative small { display: block; color: var(--sub); }
 .pc-guide-alternative p { margin: 4px 0 0; font-size: .9rem; }
-.route-goal.available { border-color: #74efda; }
-.route-goal.available small:last-child { color: #95f2df; }
+.motion-option { margin-inline-start:auto; font-size:.85rem; cursor:pointer; }
+.pc-guide-bar { flex-wrap:wrap; }
 .pc-guide-result h4 { font-size: clamp(1.15rem, 3vw, 1.35rem); }
 .pc-guide-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
 .pc-guide-choices button { padding-block: 11px; background: #3655ba; color: #fff; border-color: #3655ba; font-weight: 650; }
@@ -128,7 +128,12 @@ body:has(.pc-guide[open]) { overflow:hidden; }
 .route-goal[data-goal="groq"] .route-icon { color:#bcb0ff; }
 .route-goal[data-goal="outside"],.route-goal[data-goal="check"] { background:#162434; }
 .route-goal.here { border-color:#ffcf69; box-shadow:0 0 15px #ffc45844,inset 3px 0 #ffd779; }
-.route-goal.here small:last-child { color:#ffe3a4; }
+.route-goal.available { background:#174840; border:2px solid #80e5be; }
+.route-goal.here { background:#44371f; }
+.route-goal .goal-status { display:inline-block; font-weight:700; padding:2px 7px; border-radius:5px; margin-top:4px; }
+.route-goal.available .goal-status { background:#a4f0d2; color:#13382e; }
+.route-goal.here .goal-status { background:#ffda85; color:#422f0a; }
+.route-field path.alternative-route { stroke:#86ebbf; stroke-dasharray:4 4; opacity:.95; stroke-width:2; }
 .pc-guide-result { border-top:3px solid #519eaa; }
 @media(min-width:1020px) { .pc-guide #pc-guide-step { grid-template-columns:minmax(240px,.72fr) minmax(0,2.5fr); } }
 .route-scroll { overflow-x:auto; overscroll-behavior-x:contain; }
@@ -215,10 +220,10 @@ footer { color: var(--sub); font-size: 14px; padding: 24px 0 56px; text-align: c
   <p>VoiceWeaveは、声の認識をPC内で行う方法と、外部サービスを使う方法を選べます。PC内で認識する場合は、<b>PCの性能で速さと安定が大きく変わります</b>。インストールの前に、自分のPCに合う使い方を確かめてください。</p>
   <button class="pc-launch" id="pc-guide" type="button" aria-haspopup="dialog" hidden>自分のPCに合う設定を探す　↗</button>
   <dialog class="pc-guide" aria-labelledby="pc-guide-title">
-    <div class="pc-guide-bar"><h3 id="pc-guide-title">自分のPCに合う設定を探す</h3><button type="button" id="pc-guide-close">閉じる ×</button></div>
+    <div class="pc-guide-bar"><h3 id="pc-guide-title">自分のPCに合う設定を探す</h3><label class="motion-option"><input type="checkbox" id="pc-guide-motion"> アニメーション</label><button type="button" id="pc-guide-close">閉じる ×</button></div>
     <div id="pc-guide-step"></div>
   </dialog>
-  <script src="./pc-guide.js?v=multiple-settings-1" defer></script>
+  <script src="./pc-guide.js?v=settings-motion-2" defer></script>
   <h3>自分のPCを確かめる</h3>
   <p><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> でタスクマネージャーを開き、「パフォーマンス」を見ます。</p>
   <ul>

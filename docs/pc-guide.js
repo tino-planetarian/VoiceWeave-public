@@ -2,6 +2,8 @@
   const launch = document.querySelector('#pc-guide');
   const step = document.querySelector('#pc-guide-step');
   const dialog = step.closest('dialog');
+  const motionSwitch = dialog.querySelector('#pc-guide-motion');
+  motionSwitch.checked = !matchMedia('(prefers-reduced-motion: reduce)').matches;
   const questions = {
     os: ['OS', 'お使いのパソコンは？', '配布版は64ビットのWindows 10 / 11に対応しています。', [
       ['Windows 10 / 11（64ビット）', 'Windows', 'ram'], ['Mac', 'Mac', 'outside'], ['その他・わからない', 'その他・不明', 'check']]],
@@ -99,10 +101,10 @@
       if (id === current) {
         goal.classList.add('here');
         goal.setAttribute('aria-current','step');
-        add('small', mode ? '◆ まず試す設定' : '◆ あなたの到達点', label);
+        add('small', mode ? '★ 特におすすめ' : '◆ あなたの到達点', label, 'goal-status');
       } else if (alternatives.includes(id)) {
         goal.classList.add('available');
-        add('small', 'ほかの候補', label);
+        add('small', '✓ 利用できます', label, 'goal-status');
       }
       points[id] = goal;
     }
@@ -112,11 +114,12 @@
     field.prepend(svg);
     const activeEdges = [];
     let frame;
+    let inFlight = false;
     let rewinding = false;
     let hovered = null;
     const previous = trail.map(s => chips[s.id][s.index]);
     function plot() {
-      cancelAnimationFrame(frame);
+      if (inFlight) return;
       const base = field.getBoundingClientRect();
       if (!base.width) return;
       svg.replaceChildren();
@@ -154,28 +157,32 @@
         });
       }
       previous.forEach((chip,i)=>connect(previous[i-1],chip,'active'));
+      for (const id of alternatives) connect(previous.at(-1), points[id], 'alternative-route');
       if (points[current]) connect(previous.at(-1),points[current],'active');
-      if (moving && !rewinding) play(false);
-      moving = false;
+      if (moving && !rewinding) {
+        moving = false;
+        play(false);
+      }
     }
     function play(reverse, finished) {
       cancelAnimationFrame(frame);
       svg.querySelector('.traveler')?.remove();
       const lastEdges = activeEdges.slice(points[current] ? -2 : -1);
-      if (!lastEdges.length || matchMedia('(prefers-reduced-motion:reduce)').matches) {
+      if (!lastEdges.length || !motionSwitch.checked) {
         finished?.(); return;
       }
+      inFlight = true;
       const lengths = lastEdges.map(p=>p.getTotalLength());
       const total = lengths.reduce((a,b)=>a+b,0);
       const spark = document.createElementNS(ns,'circle');
       spark.setAttribute('class','traveler');
-      spark.setAttribute('r','4');
+      spark.setAttribute('r','5');
       spark.dataset.direction = reverse?'back':'forward';
       svg.append(spark);
       const start = performance.now();
       function tick(now) {
         if (!field.isConnected) return;
-        const t = Math.min(1,Math.max(0,(now-start)/(reverse?460:600)));
+        const t = Math.min(1,Math.max(0,(now-start)/(reverse?550:780)));
         let distance = total*(reverse?1-t:t);
         let point;
         lastEdges.forEach((path,i)=>{
@@ -187,7 +194,16 @@
         point ??= lastEdges.at(-1).getPointAtLength(lengths.at(-1));
         spark.setAttribute('cx',point.x); spark.setAttribute('cy',point.y);
         if (t<1) frame=requestAnimationFrame(tick);
-        else { spark.remove(); finished?.(); }
+        else {
+          spark.remove();
+          inFlight = false;
+          if (finished) finished();
+          else {
+            const arrival = points[current] || previous.at(-1);
+            arrival?.animate([{boxShadow:'0 0 0 4px #77f5d9, 0 0 22px #77f5d9'}, {boxShadow:getComputedStyle(arrival).boxShadow}], {duration:440});
+            plot();
+          }
+        }
       }
       tick(start);
     }
