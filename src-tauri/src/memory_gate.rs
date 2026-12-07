@@ -20,6 +20,13 @@ const CLEAR_FREE_MB: u64 = 1536;
 /// Recordings made while short of memory before the user is asked.
 pub const ASK_AFTER_RECORDINGS: u32 = 3;
 
+/// Short of memory right now (no margin): for advice to the user.
+pub fn is_tight(memory: MemoryState) -> bool {
+    memory.load_percent >= TIGHT_LOAD_PERCENT
+        || memory.commit_percent >= TIGHT_COMMIT_PERCENT
+        || memory.available_mb < TIGHT_FREE_MB
+}
+
 #[derive(Default)]
 pub struct Gate {
     tight: bool,

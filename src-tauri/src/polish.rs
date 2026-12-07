@@ -739,21 +739,21 @@ mod tests {
                 && !plain.contains("使う場面")
         );
         let context = Context {
-            profile: "天文の言葉をよく使う。".into(),
+            profile: "経理の言葉をよく使う。".into(),
             terms: vec!["Claude".into(), "VoiceWeave".into()],
-            notes: vec!["衝：惑星が太陽と反対側に来る天文現象".into()],
-            screen: vec!["フルドーム".into()],
-            screen_text: "土星の衝は来週です".into(),
-            glossary: vec!["東方最大離角".into()],
+            notes: vec!["計上：売上や費用を帳簿に記録すること".into()],
+            screen: vec!["売掛金".into()],
+            screen_text: "減価償却の計算は来週です".into(),
+            glossary: vec!["勘定科目".into()],
             ..Context::default()
         };
         let full = user_message("本文", &context);
-        assert!(full.contains("話し手について: 天文の言葉をよく使う。"));
+        assert!(full.contains("話し手について: 経理の言葉をよく使う。"));
         assert!(full.contains("Claude、VoiceWeave"));
-        assert!(full.contains("・衝：惑星が太陽と反対側に来る天文現象"));
+        assert!(full.contains("・計上：売上や費用を帳簿に記録すること"));
         assert!(full.contains("画面に表示されている用語（参考。"));
         assert!(full.contains("話し手の分野の用語集"));
-        assert!(full.contains("【画面】\n土星の衝は来週です\n【画面ここまで】"));
+        assert!(full.contains("【画面】\n減価償却の計算は来週です\n【画面ここまで】"));
         assert!(full.ends_with(&format!("{TEXT_START}\n本文\n{TEXT_END}")));
     }
 
@@ -771,14 +771,14 @@ mod tests {
         let with_reference = Context {
             compose: true,
             reference: "  山田です。来週の会議にご参加いただけますか。 ".into(),
-            glossary: vec!["プラネタリウム".into()],
+            glossary: vec!["議事録".into()],
             ..Context::default()
         };
         let request = user_message("行けないと返事して", &with_reference);
         assert!(request.contains(
             "【参考の文章】\n山田です。来週の会議にご参加いただけますか。\n【参考ここまで】"
         ));
-        assert!(request.contains("プラネタリウム"));
+        assert!(request.contains("議事録"));
         assert!(!request.contains(TEXT_START));
         let revision = Context {
             compose: true,
@@ -792,8 +792,8 @@ mod tests {
 
     #[test]
     fn notes_around_the_marked_draft_are_left_out() {
-        let answer = "しぶんぎ座流星群の話ですね。「四分木座」は聞き間違いと判断し、直します。\n【整えた文】\n今度はしぶんぎ座流星群です。\n【ここまで】\n以上です。";
-        assert_eq!(cleanup(answer), "今度はしぶんぎ座流星群です。");
+        let answer = "減価償却の話ですね。「減価焼却」は聞き間違いと判断し、直します。\n【整えた文】\n今度は減価償却です。\n【ここまで】\n以上です。";
+        assert_eq!(cleanup(answer), "今度は減価償却です。");
         // An answer without the marks is used as it is.
         assert_eq!(cleanup("そのままの文です。"), "そのままの文です。");
         // An opening mark without the closing one keeps what follows it.

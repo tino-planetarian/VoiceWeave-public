@@ -5,7 +5,7 @@
 # installation is never touched.
 param(
     [string]$Installer = (Join-Path $PSScriptRoot '..\src-tauri\target\release\bundle\nsis\VoiceWeave_0.1.0_x64-setup.exe'),
-    [string]$InstallDir = 'G:\Codexアプリ開発\cuda-probe-tmp\install-smoke'
+    [string]$InstallDir = (Join-Path $env:TEMP 'voiceweave-install-smoke')
 )
 $ErrorActionPreference = 'Stop'
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\VoiceWeave'

@@ -13,16 +13,19 @@ if (Get-Process voiceweave, VoiceWeave -ErrorAction SilentlyContinue) { throw 'V
 
 # The debug build loads the UI from the Vite preview of the latest dist on port 1420.
 if (-not (Get-NetTCPConnection -LocalPort 1420 -State Listen -ErrorAction SilentlyContinue)) {
-    Start-Process -WindowStyle Hidden -WorkingDirectory $projectRoot -FilePath 'npm.cmd' `
+    # Minimized, not hidden: security software treats hidden PowerShell children as suspicious.
+    Start-Process -WindowStyle Minimized -WorkingDirectory $projectRoot -FilePath 'npm.cmd' `
         -ArgumentList 'exec','--','vite','preview','--host','127.0.0.1','--port','1420','--strictPort'
 }
 # The hidden recording overlay loads its page once at startup. If the preview is not
 # answering yet, the transparent overlay stays empty (invisible) for the whole session.
+# Wait for the port to listen (no web request from PowerShell), then a moment for Vite.
 $deadline = (Get-Date).AddSeconds(30)
 while ($true) {
-    try {
-        if ((Invoke-WebRequest 'http://127.0.0.1:1420/' -UseBasicParsing -TimeoutSec 2).StatusCode -eq 200) { break }
-    } catch { }
+    if (Get-NetTCPConnection -LocalPort 1420 -State Listen -ErrorAction SilentlyContinue) {
+        Start-Sleep -Milliseconds 500
+        break
+    }
     if ((Get-Date) -gt $deadline) { throw 'The UI preview on 127.0.0.1:1420 did not answer within 30 s' }
     Start-Sleep -Milliseconds 300
 }

@@ -43,9 +43,12 @@ button:hover:not(:disabled) { background: #2d426b; }
 .panel .detail.warning { color: #ffd6a4; }
 .panel label.indent { margin-left: 24px; }
 footer { color: #91a4c5; font-size: 12px; margin-top: 8px; }
-.diagnostics summary { cursor: pointer; font-weight: 700; }
+.diagnostics summary { cursor: pointer; font-weight: 700; display: flex; align-items: center; gap: 8px; list-style: none; }
+.diagnostics summary::-webkit-details-marker { display: none; }
+.diagnostics summary > span:first-child::before { content: "▶ "; }
+.diagnostics[open] summary > span:first-child::before { content: "▼ "; }
 .diagnostics summary > span:first-child { margin-right: auto; }
-.diagnostics-copy { float: right; font-weight: 400; }
+.diagnostics-copy { flex: 0 0 auto; font-weight: 400; }
 .diagnostics-copy button { margin-left: 8px; }
 .diagnostics summary:focus-visible { outline: 2px solid #bbccff; outline-offset: 4px; }
 .diagnostics .diagnostic-total { margin-top: 12px; color: #e8efff; }
@@ -139,3 +142,4 @@ button.primary:disabled { background: transparent; border-color: #7993dc; }
 .mode-key { margin-top: 12px; padding-top: 10px; border-top: 1px solid #344362; }
 .mode-key input { flex: 1; min-width: 180px; padding: 6px 8px; border: 1px solid #344362; border-radius: 6px; background: #101827; color: #e8efff; font: inherit; }
 @media (max-width: 520px) { .mode-cards { grid-template-columns: 1fr; } }
+.diagnostics .memory-apps { margin: 8px 0 0; padding-left: 22px; font-size: 13px; }

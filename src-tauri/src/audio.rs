@@ -309,6 +309,9 @@ fn gap_only(shared: &Shared) -> bool {
         && !shared.overflow.load(Ordering::Acquire)
 }
 
+/// Gaps tolerated at the start; more mean the device is not delivering audio at all.
+const MAX_STARTUP_XRUNS: usize = 10;
+
 fn mark_stream_error(shared: &Shared, kind: cpal::ErrorKind) {
     if kind == cpal::ErrorKind::Xrun {
         shared.xruns.fetch_add(1, Ordering::AcqRel);
@@ -320,9 +323,10 @@ fn mark_stream_error(shared: &Shared, kind: cpal::ErrorKind) {
         callbacks == 0 || shared.frame_count.load(Ordering::Acquire) < shared.startup_frames;
     if kind == cpal::ErrorKind::Xrun
         && starting
-        && shared.startup_xruns.fetch_add(1, Ordering::AcqRel) == 0
+        && shared.startup_xruns.fetch_add(1, Ordering::AcqRel) < MAX_STARTUP_XRUNS
     {
-        // The start may have a gap, so the caller must see this warning.
+        // The start may have gaps, before anyone speaks: a warning the caller must see,
+        // not a failure. Seen 2026-12-06: three in the first 0.05 s stopped a recording.
     } else {
         // Remember where the first fatal error happened, to tell a start-up gap from
         // one in the middle of speech. Later errors keep the first position.
@@ -738,7 +742,7 @@ mod tests {
     }
 
     #[test]
-    fn only_one_pre_callback_xrun_is_a_warning() {
+    fn start_up_xruns_are_warnings_later_ones_fail() {
         let shared = Shared {
             samples: Mutex::new(RawSamples::F32(Vec::new())),
             max_frames: 48_000,
@@ -767,7 +771,9 @@ mod tests {
         assert_eq!(shared.startup_xruns.load(Ordering::Acquire), 1);
         assert!(!shared.failed.load(Ordering::Acquire));
 
-        shared.callback_count.store(1, Ordering::Release);
+        // Past the start-up window (0.1 s of audio), a gap fails the recording.
+        shared.callback_count.store(10, Ordering::Release);
+        shared.frame_count.store(4_800, Ordering::Release);
         mark_stream_error(&shared, cpal::ErrorKind::Xrun);
         assert!(shared.failed.load(Ordering::Acquire));
         // A gap in the middle: the audio is kept for a clipboard-only result.
@@ -782,7 +788,7 @@ mod tests {
     }
 
     #[test]
-    fn one_xrun_in_the_first_tenth_of_a_second_is_a_warning() {
+    fn xruns_in_the_first_tenth_of_a_second_are_warnings() {
         let shared = Shared {
             samples: Mutex::new(RawSamples::F32(Vec::with_capacity(48_000))),
             max_frames: 48_000,
@@ -813,7 +819,13 @@ mod tests {
         mark_stream_error(&shared, cpal::ErrorKind::Xrun);
         assert!(!shared.failed.load(Ordering::Acquire));
         assert_eq!(shared.startup_xruns.load(Ordering::Acquire), 1);
-        // A second one, or one later in the recording, still fails it.
+        // More in the same start-up window are warnings too.
+        mark_stream_error(&shared, cpal::ErrorKind::Xrun);
+        mark_stream_error(&shared, cpal::ErrorKind::Xrun);
+        assert!(!shared.failed.load(Ordering::Acquire));
+        assert_eq!(shared.startup_xruns.load(Ordering::Acquire), 3);
+        // Once 0.1 s of audio has arrived, a gap fails the recording.
+        consume(&[0.0_f32; 4_800], &shared, &mut Vec::new());
         mark_stream_error(&shared, cpal::ErrorKind::Xrun);
         assert!(shared.failed.load(Ordering::Acquire));
     }
@@ -851,7 +863,7 @@ mod tests {
     }
 
     #[test]
-    fn repeated_pre_callback_xrun_fails() {
+    fn endless_pre_callback_xruns_fail() {
         let shared = Shared {
             samples: Mutex::new(RawSamples::F32(Vec::new())),
             max_frames: 48_000,
@@ -876,13 +888,16 @@ mod tests {
             tap_overflow: AtomicBool::new(false),
             startup_frames: 4_800,
         };
-        mark_stream_error(&shared, cpal::ErrorKind::Xrun);
+        for _ in 0..MAX_STARTUP_XRUNS {
+            mark_stream_error(&shared, cpal::ErrorKind::Xrun);
+        }
+        assert!(!shared.failed.load(Ordering::Acquire));
         mark_stream_error(&shared, cpal::ErrorKind::Xrun);
         assert!(shared.failed.load(Ordering::Acquire));
-        // The first (tolerated) Xrun is not the fault; the second is, before any audio.
+        // The tolerated ones are not the fault; the one after them is, before any audio.
         assert_eq!(shared.fault_callback.load(Ordering::Acquire), 0);
         assert_eq!(shared.fault_frames.load(Ordering::Acquire), 0);
-        assert_eq!(shared.xruns.load(Ordering::Acquire), 2);
+        assert_eq!(shared.xruns.load(Ordering::Acquire), MAX_STARTUP_XRUNS + 1);
     }
 
     #[test]

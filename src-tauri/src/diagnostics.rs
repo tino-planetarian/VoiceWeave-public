@@ -1,6 +1,8 @@
-//! Bounded, in-memory diagnostics. This boundary accepts no speech, paths,
+//! Bounded diagnostics, in memory; a few recent errors and slow recordings (numbers and
+//! fixed codes only) are also kept in a small file across restarts. This boundary
+//! accepts no speech, paths,
 //! window metadata, dictionary entries, or arbitrary error messages.
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -10,7 +12,7 @@ pub fn elapsed_ms(start: Instant) -> u64 {
     start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
 }
 
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum DiagnosticModel {
     Standard,
@@ -49,7 +51,7 @@ pub enum Outcome {
     Failed,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum FailureStage {
     CaptureStart,
@@ -60,7 +62,7 @@ pub enum FailureStage {
     Delivery,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum FailureCode {
     NoInputDevice,
@@ -92,7 +94,7 @@ pub enum FailureCode {
     DeliveryTask,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum BackendKind {
     DeviceBusy,
@@ -110,7 +112,7 @@ pub enum BackendKind {
     Other,
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FailureReport {
     pub attempt: u64,
     pub stage: FailureStage,
@@ -125,7 +127,7 @@ pub struct FailureReport {
     pub gpu: Option<crate::gpu::GpuMemory>,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MemoryState {
     /// Percent of physical memory in use.
     pub load_percent: u32,
@@ -153,7 +155,7 @@ impl MemoryState {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FaultPosition {
     /// Data callbacks delivered before the fatal error (0 = before any audio arrived).
     pub callback: usize,
@@ -164,7 +166,7 @@ pub struct FaultPosition {
 }
 
 /// Which recognition path produced the text. Fixed values only.
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RecognitionPath {
     /// Encoder ran on the recorded length only.
@@ -187,7 +189,7 @@ impl RecognitionPath {
 }
 
 /// Why the fast path was not trusted. Fixed values from the worker only.
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum FallbackReason {
     Empty,
@@ -310,6 +312,8 @@ pub struct AttemptReport {
     pub cloud_fallback: Option<crate::cloud::CloudError>,
     /// The Groq model that recognized the recording (cloud mode).
     pub cloud_model: Option<String>,
+    /// The recording stopped at a gap in the audio (an Xrun after the start).
+    pub audio_gap: Option<bool>,
 }
 
 /// The loudest moment (dB below full scale, 0 = loudest possible) and the time that
@@ -399,8 +403,114 @@ pub struct DiagnosticsSnapshot {
     pub last_error: Option<FailureReport>,
     /// Likewise the last recording that gave no text.
     pub last_empty: Option<EmptyReport>,
+    /// Recent errors and slow recordings, newest first, kept across restarts.
+    pub recent_errors: Vec<ErrorRecord>,
+    pub recent_slow: Vec<SlowRecord>,
+    /// Gaps in the audio by how full memory was, kept across restarts: to tell whether
+    /// lost audio follows a memory shortage (compare before and after adding memory).
+    pub gaps: GapStats,
     /// Counts and duration statistics since start. No per-attempt records or text.
     pub summary: SessionSummary,
+}
+
+/// A recent error, kept across restarts. `at` is the wall-clock time (Unix seconds).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ErrorRecord {
+    pub at: u64,
+    /// Recorded before the app was last started (the attempt number is from then).
+    #[serde(default)]
+    pub earlier_run: bool,
+    pub report: FailureReport,
+}
+
+/// A recording that took long from stop to text, kept across restarts. Times, fixed codes
+/// and the local model's name only.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SlowRecord {
+    pub at: u64,
+    #[serde(default)]
+    pub earlier_run: bool,
+    pub attempt: u64,
+    pub model: DiagnosticModel,
+    pub stop_to_complete_ms: u64,
+    pub audio_ms: Option<u64>,
+    pub worker_ms: Option<u64>,
+    pub path: Option<RecognitionPath>,
+    pub fallback_reason: Option<FallbackReason>,
+    pub memory: Option<MemoryState>,
+    pub gpu: Option<crate::gpu::GpuMemory>,
+    pub local_model: Option<String>,
+}
+
+/// Recordings and the gaps in them, for one range of memory use at the start.
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GapBand {
+    pub recordings: u64,
+    /// Recordings with a gap in the first 0.1 s (before speech; only a warning).
+    pub start_gaps: u64,
+    /// Recordings stopped by a gap in the middle.
+    pub mid_gaps: u64,
+}
+
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GapStats {
+    /// When counting began (Unix seconds; 0: nothing counted yet).
+    pub since: u64,
+    /// Memory in use when recording began: under 80 %, 80 to 89 %, 90 % or more.
+    pub bands: [GapBand; 3],
+}
+
+impl GapStats {
+    fn count(&mut self, report: &AttemptReport, now: u64) {
+        let Some(memory) = report.memory_start else {
+            return;
+        };
+        if report.capture_callbacks.is_none() {
+            return;
+        }
+        if self.since == 0 {
+            self.since = now;
+        }
+        let band = &mut self.bands[match memory.load_percent {
+            0..=79 => 0,
+            80..=89 => 1,
+            _ => 2,
+        }];
+        band.recordings += 1;
+        if report.startup_xruns.unwrap_or(0) > 0 {
+            band.start_gaps += 1;
+        }
+        if report.audio_gap == Some(true) {
+            band.mid_gaps += 1;
+        }
+    }
+}
+
+/// What the history file holds.
+#[derive(Default, Serialize, Deserialize)]
+struct History {
+    #[serde(default)]
+    errors: Vec<ErrorRecord>,
+    #[serde(default)]
+    slow: Vec<SlowRecord>,
+    #[serde(default)]
+    gaps: GapStats,
+}
+
+/// How many recent errors and slow recordings are kept.
+const HISTORY_LIMIT: usize = 5;
+/// From stop to text this long (or longer) counts as slow.
+pub const SLOW_MS: u64 = 2_000;
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+fn push_recent<T>(list: &mut Vec<T>, item: T) {
+    list.insert(0, item);
+    list.truncate(HISTORY_LIMIT);
 }
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -455,6 +565,8 @@ fn duration_stats(values: &VecDeque<u64>) -> Option<DurationStats> {
 #[derive(Default)]
 struct StoreState {
     snapshot: DiagnosticsSnapshot,
+    /// The history file (None: kept in memory only, as in tests).
+    history_path: Option<std::path::PathBuf>,
     durations: VecDeque<u64>,
     /// Recent successful draft times per (service, model), in the order first seen.
     cloud_durations: Vec<((String, String), VecDeque<u64>)>,
@@ -464,6 +576,32 @@ struct StoreState {
 pub struct DiagnosticsStore(Mutex<StoreState>);
 
 impl DiagnosticsStore {
+    /// A store whose recent errors, slow recordings and gap counts are read from and
+    /// written to `path`. A missing or unreadable file starts empty.
+    pub fn with_history(path: std::path::PathBuf) -> Self {
+        let history: History = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        let mut state = StoreState {
+            history_path: Some(path),
+            ..StoreState::default()
+        };
+        let snapshot = &mut state.snapshot;
+        snapshot.recent_errors = history.errors;
+        snapshot.recent_slow = history.slow;
+        snapshot.gaps = history.gaps;
+        for record in &mut snapshot.recent_errors {
+            record.earlier_run = true;
+        }
+        for record in &mut snapshot.recent_slow {
+            record.earlier_run = true;
+        }
+        snapshot.recent_errors.truncate(HISTORY_LIMIT);
+        snapshot.recent_slow.truncate(HISTORY_LIMIT);
+        Self(Mutex::new(state))
+    }
+
     pub fn snapshot(&self) -> DiagnosticsSnapshot {
         self.0.lock().expect("diagnostics lock").snapshot.clone()
     }
@@ -547,16 +685,74 @@ impl DiagnosticsStore {
                 startup_xruns: report.startup_xruns,
             });
         }
+        let now = unix_now();
+        state.snapshot.gaps.count(&report, now);
+        if let (true, Some(ms)) = (delivered, report.timings.stop_to_complete_ms) {
+            if ms >= SLOW_MS {
+                push_recent(
+                    &mut state.snapshot.recent_slow,
+                    SlowRecord {
+                        at: now,
+                        earlier_run: false,
+                        attempt: report.attempt,
+                        model: report.model,
+                        stop_to_complete_ms: ms,
+                        audio_ms: report.timings.audio_duration_ms,
+                        worker_ms: report.timings.worker_roundtrip_ms,
+                        path: report.recognition_path,
+                        fallback_reason: report.fallback_reason,
+                        memory: report.memory_start,
+                        gpu: report.gpu,
+                        local_model: report.local_model.clone(),
+                    },
+                );
+            }
+        }
         state.snapshot.latest = Some(report);
         state.snapshot.revision += 1;
+        state.save();
         state.snapshot.clone()
     }
 
     pub fn failed(&self, report: FailureReport) -> DiagnosticsSnapshot {
         let mut state = self.0.lock().expect("diagnostics lock");
+        push_recent(
+            &mut state.snapshot.recent_errors,
+            ErrorRecord {
+                at: unix_now(),
+                earlier_run: false,
+                report: report.clone(),
+            },
+        );
         state.snapshot.last_error = Some(report);
         state.snapshot.revision += 1;
+        state.save();
         state.snapshot.clone()
+    }
+}
+
+impl StoreState {
+    /// Writes the history file through a temporary file, so a crash never leaves half a
+    /// file. Best effort: diagnostics never stop a recording.
+    fn save(&self) {
+        let Some(path) = &self.history_path else {
+            return;
+        };
+        let history = History {
+            errors: self.snapshot.recent_errors.clone(),
+            slow: self.snapshot.recent_slow.clone(),
+            gaps: self.snapshot.gaps,
+        };
+        let Ok(bytes) = serde_json::to_vec_pretty(&history) else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let temporary = path.with_extension("tmp");
+        if std::fs::write(&temporary, bytes).is_ok() {
+            let _ = std::fs::rename(&temporary, path);
+        }
     }
 }
 
@@ -612,6 +808,7 @@ impl SessionMetrics {
                 loudness: None,
                 cloud_fallback: None,
                 cloud_model: None,
+                audio_gap: None,
             },
             gpu_job: None,
             began,
@@ -690,11 +887,72 @@ mod tests {
         assert_eq!(state.latest.unwrap().attempt, 20);
         assert_eq!(state.revision, 21);
         let json = serde_json::to_value(store.snapshot()).unwrap();
-        assert_eq!(json.as_object().unwrap().len(), 5);
+        // revision, latest, last_error, last_empty, recent_errors, recent_slow, gaps, summary
+        assert_eq!(json.as_object().unwrap().len(), 8);
         assert!(state.last_empty.is_none());
         assert!(json.get("history").is_none());
         assert_eq!(state.summary.attempts, 20);
         assert_eq!(state.summary.delivered, 20);
+    }
+
+    #[test]
+    fn recent_errors_slow_recordings_and_gaps_survive_a_restart() {
+        let path = std::env::temp_dir().join(format!("vw-history-{}.json", Uuid::new_v4()));
+        let store = DiagnosticsStore::with_history(path.clone());
+        let memory = MemoryState {
+            load_percent: 92,
+            available_mb: 1_200,
+            commit_percent: 90,
+        };
+        for attempt in 1..=7 {
+            store.failed(FailureReport {
+                attempt,
+                stage: FailureStage::CaptureStream,
+                code: FailureCode::AudioStream,
+                backend_kind: Some(BackendKind::Xrun),
+                fault_position: None,
+                memory: Some(memory),
+                gpu: None,
+            });
+        }
+        let mut slow =
+            SessionMetrics::new(Uuid::new_v4(), 8, DiagnosticModel::Standard, Instant::now())
+                .finish(Outcome::SentUnverified);
+        slow.timings.stop_to_complete_ms = Some(5_767);
+        slow.memory_start = Some(memory);
+        slow.capture_callbacks = Some(500);
+        slow.startup_xruns = Some(1);
+        slow.audio_gap = Some(true);
+        store.completed(slow);
+        let mut quick =
+            SessionMetrics::new(Uuid::new_v4(), 9, DiagnosticModel::Standard, Instant::now())
+                .finish(Outcome::SentUnverified);
+        quick.timings.stop_to_complete_ms = Some(700);
+        store.completed(quick);
+
+        let restarted = DiagnosticsStore::with_history(path.clone()).snapshot();
+        let _ = std::fs::remove_file(&path);
+        // Newest first, at most five, marked as from before the restart.
+        assert_eq!(restarted.recent_errors.len(), HISTORY_LIMIT);
+        assert_eq!(restarted.recent_errors[0].report.attempt, 7);
+        assert!(restarted
+            .recent_errors
+            .iter()
+            .all(|record| record.earlier_run));
+        assert_eq!(restarted.recent_slow.len(), 1);
+        assert_eq!(restarted.recent_slow[0].stop_to_complete_ms, 5_767);
+        assert_eq!(
+            restarted.gaps.bands[2],
+            GapBand {
+                recordings: 1,
+                start_gaps: 1,
+                mid_gaps: 1
+            }
+        );
+        assert!(restarted.gaps.since > 0);
+        // The session's own counts and last error start afresh.
+        assert!(restarted.last_error.is_none());
+        assert_eq!(restarted.summary.attempts, 0);
     }
 
     #[test]

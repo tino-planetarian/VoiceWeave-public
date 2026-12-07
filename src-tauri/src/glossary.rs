@@ -48,8 +48,8 @@ pub fn terms(text: &str) -> Vec<String> {
     out
 }
 
-/// The glossary by topic: the terms of each line (the starting glossary keeps one topic per
-/// line: phenomena, coordinates, constellations, ...), blank lines and duplicates dropped.
+/// The glossary by topic: the terms of each line (one topic per line), blank lines and
+/// duplicates dropped.
 /// The worker recognizes a part again with a topic's terms when the part names the topic.
 pub fn topics(text: &str) -> Vec<Vec<String>> {
     text.lines()
@@ -207,24 +207,23 @@ pub fn align(text: &str, terms: &[String]) -> (String, usize) {
 mod tests {
     use super::*;
 
-    /// A real field glossary (astronomy, planetariums) to test against.
-    const ASTRONOMY: &str = "\
-水星、金星、地球、火星、木星、土星、天王星、海王星、準惑星、冥王星、小惑星、彗星、流星、流星群、火球、隕石
-しぶんぎ座流星群、こと座流星群、みずがめ座η流星群、ペルセウス座流星群、オリオン座流星群、おうし座流星群、しし座流星群、ふたご座流星群、こぐま座流星群、りゅう座流星群
-衝、合、内合、外合、留、順行、逆行、東方最大離角、西方最大離角、最大光度、日食、月食、皆既日食、金環日食、部分日食、皆既月食、部分月食、掩蔽、星食、惑星食、太陽面通過、月齢、満月、新月、上弦、下弦、極大
-天球、天頂、天底、子午線、南中、黄道、白道、天の赤道、赤経、赤緯、黄経、黄緯、方位角、高度、天の北極、歳差、春分点、秋分点、夏至、冬至、恒星時、年周視差、光年、天文単位、パーセク、等級、絶対等級、視等級
-恒星、連星、変光星、散開星団、球状星団、星雲、散光星雲、惑星状星雲、暗黒星雲、銀河、天の川、天の川銀河、銀河系、アンドロメダ銀河、マゼラン雲、ブラックホール、中性子星、白色矮星、赤色巨星、超新星、星座、一等星、北極星、北斗七星、夏の大三角、冬の大三角、春の大曲線、すばる、プレアデス星団
-アンドロメダ座、いっかくじゅう座、いて座、いるか座、インディアン座、うお座、うさぎ座、うしかい座、うみへび座、エリダヌス座、おうし座、おおいぬ座、おおかみ座、おおぐま座、おとめ座、おひつじ座、オリオン座、がか座、カシオペヤ座、かじき座、かに座、かみのけ座、カメレオン座、からす座、かんむり座、きょしちょう座、ぎょしゃ座、きりん座、くじゃく座、くじら座、ケフェウス座、ケンタウルス座、けんびきょう座、こいぬ座、こうま座、こぎつね座、こぐま座、こじし座、コップ座、こと座、コンパス座、さいだん座、さそり座、さんかく座
-しし座、じょうぎ座、たて座、ちょうこくぐ座、ちょうこくしつ座、つる座、テーブルさん座、てんびん座、とかげ座、とけい座、とびうお座、とも座、はえ座、はくちょう座、はちぶんぎ座、はと座、ふうちょう座、ふたご座、ペガスス座、へび座、へびつかい座、ヘルクレス座、ペルセウス座、ほ座、ぼうえんきょう座、ほうおう座、ポンプ座、みずがめ座、みずへび座、みなみじゅうじ座、みなみのうお座、みなみのかんむり座、みなみのさんかく座、や座、やぎ座、やまねこ座、らしんばん座、りゅう座、りゅうこつ座、りょうけん座、レチクル座、ろ座、ろくぶんぎ座、わし座
-シリウス、ベテルギウス、リゲル、アルデバラン、ベガ、アルタイル、デネブ、アンタレス、スピカ、アークトゥルス、カノープス、ポルックス、カストル、レグルス
-望遠鏡、双眼鏡、赤道儀、経緯台、口径、焦点距離、天体写真、光害、シーイング
-プラネタリウム、投影機、光学式投影機、デジタル式、ドーム、ドームスクリーン、全天周、全天周映像、フルドーム、ドームマスター、魚眼、投映、星空解説、生解説、解説員、番組
-探査機、人工衛星、国際宇宙ステーション、JAXA、NASA、ロケット、はやぶさ2、ジェイムズ・ウェッブ宇宙望遠鏡、ハッブル宇宙望遠鏡
+    /// Names the spelling table knows (it handles constellation names), to test against.
+    const SPELLED: &str = "\
+さそり座、はくちょう座、カシオペヤ座、うお座、みなみのうお座
+しぶんぎ座流星群、ジェイムズ・ウェッブ宇宙望遠鏡
+";
+
+    /// A general field glossary, one topic per line.
+    const FIELD: &str = "\
+売上、経費、利益、予算、原価、粗利、売掛金、買掛金、在庫、棚卸
+仕訳、勘定科目、貸方、借方、計上、減価償却、決算、監査、試算表、総勘定元帳
+議事録、打ち合わせ、資料、会議室、議題、出席者、決定事項、宿題
+見積書、請求書、納品書、発注書、契約書、稟議書、領収書、検収
 ";
 
     #[test]
     fn other_spellings_of_glossary_names_follow_the_glossary() {
-        let terms = terms(ASTRONOMY);
+        let terms = terms(SPELLED);
         let (text, count) = align(
             "サソリ座と白鳥座、カシオペア座、四分岐座流星群、ジェームズ・ウェブ宇宙望遠鏡",
             &terms,
@@ -260,20 +259,20 @@ mod tests {
 
     #[test]
     fn a_field_glossary_parses_into_unique_terms() {
-        let parsed = terms(ASTRONOMY);
-        assert!(parsed.len() > 150, "{}", parsed.len());
+        let parsed = terms(FIELD);
+        assert!(parsed.len() > 30, "{}", parsed.len());
         let mut unique = parsed.clone();
         unique.sort();
         unique.dedup();
         assert_eq!(unique.len(), parsed.len());
-        assert!(ASTRONOMY.chars().count() < MAX_CHARS);
+        assert!(FIELD.chars().count() < MAX_CHARS);
     }
 
     #[test]
     fn missing_default_terms_are_added_without_touching_the_users_own() {
-        let merged = with_defaults("自分の番組名、議事録");
+        let merged = with_defaults("自分の商品名、議事録");
         assert!(merged.starts_with(
-            "自分の番組名、議事録
+            "自分の商品名、議事録
 "
         ));
         let parsed = terms(&merged);
@@ -284,22 +283,22 @@ mod tests {
 
     #[test]
     fn topics_are_the_lines_of_the_glossary() {
-        let topics = topics(ASTRONOMY);
-        assert!(topics.len() >= 10);
+        let topics = topics(FIELD);
+        assert_eq!(topics.len(), 4);
         assert!(topics
             .iter()
-            .any(|line| line.contains(&"赤経".to_owned()) && line.contains(&"天球".to_owned())));
+            .any(|line| line.contains(&"仕訳".to_owned()) && line.contains(&"計上".to_owned())));
         assert_eq!(
-            super::topics("衝、合\n\n留　南中"),
-            vec![vec!["衝", "合"], vec!["留", "南中"]]
+            super::topics("売上、経費\n\n仕訳　決算"),
+            vec![vec!["売上", "経費"], vec!["仕訳", "決算"]]
         );
     }
 
     #[test]
     fn separators_and_blanks_are_handled() {
         assert_eq!(
-            terms("衝, 合\n\n留　南中 衝"),
-            vec!["衝", "合", "留", "南中"]
+            terms("売上, 経費\n\n仕訳　決算 売上"),
+            vec!["売上", "経費", "仕訳", "決算"]
         );
         assert!(terms("").is_empty());
     }

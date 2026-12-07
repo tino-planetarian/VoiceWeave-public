@@ -88,3 +88,23 @@ test('removed hesitations are shown as a count only when the option was on', () 
   assert.match(render({ revision: 13, latest: { ...latest, fillers_removed: 0 }, last_error: null }), /言いよどみの除去: 0 件/);
   assert.doesNotMatch(render({ revision: 14, latest, last_error: null }), /言いよどみ/);
 });
+
+test('recent errors, slow recordings and gap counts are listed and copied, numbers only', () => {
+  const snapshot = {
+    revision: 3, latest: null, last_error: null, last_empty: null,
+    recent_errors: [{ at: 1764900000, earlier_run: true, report: { attempt: 147, stage: 'capture_stop', code: 'audio_too_short', backend_kind: null, fault_position: { callback: 2, audio_ms: 20, xruns: 3 }, memory: { load_percent: 73, available_mb: 4100, commit_percent: 82 }, gpu: null } }],
+    recent_slow: [{ at: 1764900100, earlier_run: false, attempt: 149, model: 'standard', stop_to_complete_ms: 5767, audio_ms: 7870, worker_ms: 1585, path: 'short_fallback', fallback_reason: 'token_limit', memory: { load_percent: 87, available_mb: 2000, commit_percent: 96 }, gpu: { used_mb: 5300, total_mb: 6144, ollama: true, other_programs: 0 }, local_model: 'qwen2.5:7b' }],
+    gaps: { since: 1764800000, bands: [{ recordings: 10, start_gaps: 2, mid_gaps: 0 }, { recordings: 0, start_gaps: 0, mid_gaps: 0 }, { recordings: 4, start_gaps: 1, mid_gaps: 1 }] },
+  };
+  const html = render(snapshot);
+  assert.match(html, /最近のエラー/);
+  assert.match(html, /前回までの起動/);
+  assert.match(html, /audio_too_short/);
+  assert.match(html, /5\.767 秒/);
+  assert.match(html, /Ollama使用中/);
+  assert.match(html, /90%以上: 録音 4 回 · 途中の音切れ 1 回/);
+  assert.doesNotMatch(html, /80〜89%/);
+  const text = component.diagnosticsText(snapshot);
+  assert.match(text, /最近の遅かった回/);
+  assert.match(text, /音切れの集計/);
+});

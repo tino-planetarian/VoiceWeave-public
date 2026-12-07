@@ -134,3 +134,4 @@
   color: rgba(247, 249, 255, .55);
 }
 .cloud-badge { margin-left: 2px; padding: 1px 7px; border: 1px solid rgba(165,190,255,.7); border-radius: 999px; color: #cfdcff; font-size: 11px; white-space: nowrap; }
+.recording-countdown { color: #ffd27a; }

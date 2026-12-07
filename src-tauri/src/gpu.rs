@@ -3,11 +3,11 @@
 //! failing (seen 2026-10-16: a 5 GB Ollama model next to large-v3 on 6 GB, then a worker
 //! timeout). Read with nvidia-smi, which comes with the driver. Numbers and flags only:
 //! no program names or paths leave this module.
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GpuMemory {
     pub used_mb: u64,
     pub total_mb: u64,

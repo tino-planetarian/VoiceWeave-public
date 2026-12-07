@@ -16,7 +16,18 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 # Development records and drafts: not published.
-EXCLUDED_FILES = {"HANDOFF.md", "TODO.md", "AGENTS.md", "CLAUDE.md", "README.md"}
+EXCLUDED_FILES = {
+    "HANDOFF.md",
+    "TODO.md",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "README.md",
+    # Field-specific evaluation data and the scripts that read it stay private.
+    "scripts/eval/astro_eval_ja.tsv",
+    "scripts/eval/eval-terms.py",
+    "scripts/eval/eval-worker-stream.py",
+    "scripts/eval/eval-worker-topics.py",
+}
 EXCLUDED_DIRS = ("public/", "docs/")
 KEPT_DOCS = {"docs/THIRD_PARTY_LICENSES.md", "docs/MAC_PORTING.md"}
 

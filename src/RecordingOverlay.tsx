@@ -3,6 +3,10 @@ import { listen } from "@tauri-apps/api/event";
 import "./RecordingOverlay.css";
 
 const BAR_SHAPES = [0.58, 0.85, 1, 0.75, 0.52];
+// A recording stops by itself after this long (MAX_CAPTURE_SECONDS in audio.rs).
+const MAX_SECONDS = 300;
+// The last part of a recording counts down, so the stop does not come as a surprise.
+const COUNTDOWN_SECONDS = 30;
 // "hidden": blank (fully transparent), drawn just before the window hides, so the next
 // showing never starts with the previous picture.
 type OverlayPhase = "recording" | "transcribing" | "polishing" | "notice" | "hidden";
@@ -20,6 +24,21 @@ export default function RecordingOverlay() {
   const [cloud, setCloud] = useState(false);
   // Recording started with the English shortcut: said the whole time too.
   const [english, setEnglish] = useState(false);
+  // Seconds left before the automatic stop, shown only near the end (null: not yet).
+  const [remaining, setRemaining] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (phase !== "recording") {
+      setRemaining(null);
+      return;
+    }
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      const left = Math.max(0, Math.ceil(MAX_SECONDS - (Date.now() - started) / 1000));
+      setRemaining(left <= COUNTDOWN_SECONDS ? left : null);
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [phase]);
 
   useEffect(() => {
     let active = true;
@@ -97,7 +116,9 @@ export default function RecordingOverlay() {
       ) : phase === "recording" ? (
         <>
           <span className="recording-dot" aria-hidden="true" />
-          <span className="recording-label">録音中</span>
+          {remaining === null
+            ? <span className="recording-label">録音中</span>
+            : <span className="recording-label recording-countdown" title="300秒で自動的に止まります">残り{remaining}秒</span>}
           {cloud && <span className="cloud-badge">クラウド</span>}
           {english && <span className="cloud-badge">English</span>}
           <div className="recording-meter" aria-hidden="true">

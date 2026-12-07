@@ -502,12 +502,12 @@ mod tests {
     #[test]
     fn only_vocabulary_terms_on_the_screen_are_matched_longest_first() {
         let screen = words(&[
-            "今夜は土星が衝を迎えます。金星は東方最大離角のころ。",
-            "フルドーム番組の制作メモ ／ トラック フレーム イベント",
+            "今月は売掛金を計上します。株の評価は減価償却のあと。",
+            "経費精算書の申請メモ ／ トラック フレーム イベント",
         ]);
-        let vocabulary = words(&["衝", "土星", "東方最大離角", "フルドーム", "散開星団"]);
+        let vocabulary = words(&["株", "売掛金", "減価償却", "経費精算書", "勘定科目"]);
         let read = summarize(&screen, &vocabulary);
-        assert_eq!(read.terms, words(&["東方最大離角", "フルドーム", "土星"]));
+        assert_eq!(read.terms, words(&["経費精算書", "減価償却", "売掛金"]));
     }
 
     #[test]
@@ -535,11 +535,11 @@ mod tests {
     #[test]
     fn unknown_names_are_collected_once_without_known_or_common_words() {
         let screen = words(&[
-            "ドームマスターの書き出しとリュウグウ、Typeless と VoiceWeave、ファイルを開く",
-            "リュウグウ The Typelessly typeless Ok GPT",
+            "スプレッドシートの書き出しとカナリア、Typeless と VoiceWeave、ファイルを開く",
+            "カナリア The Typelessly typeless Ok GPT",
         ]);
-        let read = summarize(&screen, &words(&["ドームマスター", "VoiceWeave"]));
-        assert_eq!(read.words, words(&["リュウグウ", "Typeless", "Typelessly"]));
+        let read = summarize(&screen, &words(&["スプレッドシート", "VoiceWeave"]));
+        assert_eq!(read.words, words(&["カナリア", "Typeless", "Typelessly"]));
     }
 
     #[test]

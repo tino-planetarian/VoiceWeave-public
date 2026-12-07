@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 
 export type DiagnosticsSnapshot = {
   revision: number;
@@ -42,15 +43,10 @@ export type DiagnosticsSnapshot = {
     cloud_model?: string | null;
   } | null;
   last_empty?: { attempt: number; loudness: Loudness | null; startup_xruns: number | null } | null;
-  last_error: {
-    attempt: number;
-    stage: string;
-    code: string;
-    backend_kind: string | null;
-    fault_position?: { callback: number; audio_ms: number; xruns: number } | null;
-    memory?: MemoryState | null;
-    gpu?: GpuMemory | null;
-  } | null;
+  last_error: FailureReport | null;
+  recent_errors?: Array<{ at: number; earlier_run: boolean; report: FailureReport }>;
+  recent_slow?: SlowRecord[];
+  gaps?: { since: number; bands: GapBand[] };
   summary?: {
     attempts: number;
     delivered: number;
@@ -64,6 +60,48 @@ export type DiagnosticsSnapshot = {
     cloud?: Array<{ service: string; model: string; ok: number; failed: number; time: DurationStats | null }>;
   };
 };
+
+type FailureReport = {
+  attempt: number;
+  stage: string;
+  code: string;
+  backend_kind: string | null;
+  fault_position?: { callback: number; audio_ms: number; xruns: number } | null;
+  memory?: MemoryState | null;
+  gpu?: GpuMemory | null;
+};
+type SlowRecord = {
+  at: number; earlier_run: boolean; attempt: number; model: keyof typeof modelLabels;
+  stop_to_complete_ms: number; audio_ms: number | null; worker_ms: number | null;
+  path: keyof typeof pathLabels | null; fallback_reason: keyof typeof reasonLabels | null;
+  memory: MemoryState | null; gpu: GpuMemory | null; local_model: string | null;
+};
+type GapBand = { recordings: number; start_gaps: number; mid_gaps: number };
+const bandLabels = ["80%未満", "80〜89%", "90%以上"];
+// Wall-clock times of the kept records, in the PC's own time zone.
+const when = (at: number) => new Date(at * 1000).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+const runLabel = (earlier: boolean) => earlier ? "（前回までの起動）" : "";
+function errorLine(record: { at: number; earlier_run: boolean; report: FailureReport }) {
+  const { report } = record;
+  const position = report.fault_position ? ` · 録音開始から ${(report.fault_position.audio_ms / 1000).toFixed(2)} 秒` : "";
+  const memory = report.memory ? ` · メモリ ${report.memory.load_percent}%（仮想 ${report.memory.commit_percent}%）` : "";
+  return `${when(record.at)}${runLabel(record.earlier_run)} 試行 ${report.attempt}: ${stageLabels[report.stage] ?? report.stage} / ${report.code}${report.backend_kind ? ` / ${report.backend_kind}` : ""}${position}${memory}`;
+}
+function slowLine(record: SlowRecord) {
+  const parts = [`${when(record.at)}${runLabel(record.earlier_run)} 試行 ${record.attempt}: ${seconds(record.stop_to_complete_ms)}`, modelLabels[record.model]];
+  if (record.audio_ms != null) parts.push(`録音 ${(record.audio_ms / 1000).toFixed(1)} 秒`);
+  if (record.worker_ms != null) parts.push(`認識の往復 ${seconds(record.worker_ms)}`);
+  if (record.path === "short_fallback") parts.push(`通常処理に切り替え${record.fallback_reason ? `（${reasonLabels[record.fallback_reason]}）` : ""}`);
+  if (record.memory) parts.push(`メモリ ${record.memory.load_percent}%（仮想 ${record.memory.commit_percent}%）`);
+  if (record.gpu) parts.push(`GPU空き ${((record.gpu.total_mb - record.gpu.used_mb) / 1024).toFixed(1)} GB${record.gpu.ollama ? "（Ollama使用中）" : ""}`);
+  if (record.local_model) parts.push(`PC内のAI ${record.local_model}`);
+  return parts.join(" · ");
+}
+function gapLines(gaps: { since: number; bands: GapBand[] }) {
+  return gaps.bands.map((band, index) => band.recordings === 0 ? null
+    : `録音開始時のメモリ ${bandLabels[index]}: 録音 ${band.recordings} 回 · 途中の音切れ ${band.mid_gaps} 回 · 開始直後の欠落 ${band.start_gaps} 回`)
+    .filter((line): line is string => line !== null);
+}
 
 type DurationStats = { count: number; median_ms: number; p90_ms: number; max_ms: number };
 type GpuMemory = { used_mb: number; total_mb: number; ollama: boolean; other_programs: number };
@@ -196,6 +234,15 @@ export function diagnosticsText(snapshot: DiagnosticsSnapshot | null): string {
     if (failure.memory) lines.push(`  メモリ: 使用率 ${failure.memory.load_percent}% / 空き ${(failure.memory.available_mb / 1024).toFixed(1)} GB / 仮想メモリ ${failure.memory.commit_percent}%`);
     if (failure.gpu) lines.push(`  GPUメモリ: ${gpuLine(failure.gpu)}`);
   }
+  if (snapshot.recent_errors?.length) {
+    lines.push("", "最近のエラー（新しい順、起動し直しても残る）:", ...snapshot.recent_errors.map((record) => `  ${errorLine(record)}`));
+  }
+  if (snapshot.recent_slow?.length) {
+    lines.push("", `最近の遅かった回（停止から ${seconds(2000)} 以上、新しい順）:`, ...snapshot.recent_slow.map((record) => `  ${slowLine(record)}`));
+  }
+  if (snapshot.gaps && snapshot.gaps.since > 0) {
+    lines.push("", `音切れの集計（${when(snapshot.gaps.since)} から）:`, ...gapLines(snapshot.gaps).map((line) => `  ${line}`));
+  }
   if (empty && empty.attempt !== latest?.attempt) {
     lines.push("", `最後に文字にならなかった録音（試行 ${empty.attempt}）${empty.loudness ? `: ${loudnessLine(empty.loudness)}` : ""}`);
   }
@@ -221,6 +268,32 @@ export function diagnosticsText(snapshot: DiagnosticsSnapshot | null): string {
     if (latest.capture_callbacks != null) lines.push(`音声コールバック ${latest.capture_callbacks} 回 / 取得フレーム ${latest.input_frames ?? "未計測"}`);
   }
   return lines.join("\n");
+}
+
+type AppMemory = { name: string; mb: number };
+/** The programs holding the most memory, read only when the user asks. Shown here only:
+ * not kept, not logged, and not part of the copied diagnostics. */
+function MemoryApps() {
+  const [apps, setApps] = useState<AppMemory[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const look = async () => {
+    setBusy(true);
+    try {
+      setApps(await invoke<AppMemory[]>("memory_top_apps"));
+    } catch {
+      setApps([]);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <div className="diagnostic-summary">
+    <p>メモリを多く使っているアプリ</p>
+    <p className="detail">メモリの空きが少ないと、認識が遅くなったり録音が途切れたりします。使っていない大きなアプリを閉じると改善します。</p>
+    <button type="button" onClick={() => void look()} disabled={busy}>{busy ? "調べています…" : "今の状態を調べる"}</button>
+    {apps && (apps.length
+      ? <ol className="memory-apps">{apps.map((app) => <li key={app.name}>{app.name} · {(app.mb / 1024).toFixed(1)} GB</li>)}</ol>
+      : <p className="detail">調べられませんでした。</p>)}
+  </div>;
 }
 
 function CopyDiagnostics({ snapshot }: { snapshot: DiagnosticsSnapshot | null }) {
@@ -249,7 +322,7 @@ export function DiagnosticsPanel({ snapshot }: { snapshot: DiagnosticsSnapshot |
     <summary><span>速度・エラー診断</span><CopyDiagnostics snapshot={snapshot} /></summary>
     {/* Scrolls inside its own box, so opening it does not lengthen the window. */}
     <div className="diagnostics-body">
-    <p className="detail">直近の処理時間、最後のエラー、件数と時間の集計だけをメモリーに保持します。音声・認識本文は含まず、アプリ終了時に消えます。</p>
+    <p className="detail">処理時間・エラー・件数の数字だけを記録します（音声・認識本文は含みません）。最近のエラーと遅かった回（各5件まで）と音切れの集計は、起動し直しても残ります。そのほかはアプリ終了時に消えます。</p>
     {snapshot?.summary && <SummaryView summary={snapshot.summary} />}
     {failure && <div className="diagnostic-error" role="status">
       <p>最後のエラー · 試行 {failure.attempt}: {stageLabels[failure.stage] ?? failure.stage}</p>
@@ -263,6 +336,20 @@ export function DiagnosticsPanel({ snapshot }: { snapshot: DiagnosticsSnapshot |
       {failure.gpu && <p className="detail">そのときのGPUメモリ: {gpuLine(failure.gpu)}</p>}
       <p className="detail">その後に成功しても、この診断は残ります。</p>
     </div>}
+    {snapshot?.recent_errors?.length ? <div className="diagnostic-summary">
+      <p>最近のエラー（新しい順・5件まで）</p>
+      {snapshot.recent_errors.map((record) => <p className="detail" key={`${record.at}-${record.report.attempt}`}>{errorLine(record)}</p>)}
+    </div> : null}
+    {snapshot?.recent_slow?.length ? <div className="diagnostic-summary">
+      <p>最近の遅かった回（停止から2秒以上・5件まで）</p>
+      {snapshot.recent_slow.map((record) => <p className="detail" key={`${record.at}-${record.attempt}`}>{slowLine(record)}</p>)}
+    </div> : null}
+    {snapshot?.gaps && snapshot.gaps.since > 0 ? <div className="diagnostic-summary">
+      <p>音切れの集計（{when(snapshot.gaps.since)} から）</p>
+      {gapLines(snapshot.gaps).map((line) => <p className="detail" key={line}>{line}</p>)}
+      <p className="detail">メモリの使用率が高いときほど音切れが多ければ、メモリ不足が原因と考えられます。</p>
+    </div> : null}
+    <MemoryApps />
     {empty && empty.attempt !== latest?.attempt && <div className="diagnostic-error" role="status">
       <p>最後に文字にならなかった録音 · 試行 {empty.attempt}</p>
       {empty.loudness && <p className="detail">{loudnessLine(empty.loudness)}</p>}

@@ -1,6 +1,6 @@
 //! Dictionary suggestions from the drafting model's corrections. When a draft writes a
 //! glossary or dictionary term where the transcript had something else at the same place
-//! (四分木座流星群 → しぶんぎ座流星群), that pair is offered as a dictionary entry: the term
+//! (減価焼却 → 減価償却), that pair is offered as a dictionary entry: the term
 //! with the transcript's spelling as an alias, so plain dictation (F8) writes it right next
 //! time. Nothing is registered by itself: the user presses a button for each one. The
 //! suggestions live only in memory (never written to disk or logs) and end with the app.
@@ -254,36 +254,36 @@ mod tests {
     #[test]
     fn a_misheard_term_the_draft_corrected_is_suggested() {
         let found = find(
-            "一月の初めには四分木座流星群が極大を迎えるよ",
-            "1月の初めには、しぶんぎ座流星群が極大を迎えます。",
-            &words(&["しぶんぎ座流星群", "極大", "流星群"]),
+            "月末には減価焼却の計算をまとめるよ",
+            "月末には、減価償却の計算をまとめます。",
+            &words(&["減価償却", "計算", "勘定科目"]),
         );
         assert_eq!(
             found,
             vec![Candidate {
-                term: "しぶんぎ座流星群".into(),
-                alias: "四分木座流星群".into()
+                term: "減価償却".into(),
+                alias: "減価焼却".into()
             }]
         );
     }
 
     #[test]
     fn terms_already_in_the_transcript_or_rewritten_passages_are_not_suggested() {
-        let vocabulary = words(&["衝", "木星", "掩蔽"]);
+        let vocabulary = words(&["株", "売掛金", "計上"]);
         // Already right in the transcript.
-        assert!(find("木星が見えます", "木星が見えます。", &vocabulary).is_empty());
+        assert!(find("売掛金があります", "売掛金があります。", &vocabulary).is_empty());
         // A whole sentence rewritten: no anchor on both sides of the term.
-        assert!(find("ええとなんだっけあれ", "掩蔽について", &vocabulary).is_empty());
+        assert!(find("ええとなんだっけあれ", "計上について", &vocabulary).is_empty());
         // The transcript's side crosses punctuation.
-        assert!(find("塩、平が", "掩蔽が", &vocabulary).is_empty());
+        assert!(find("形、状が", "計上が", &vocabulary).is_empty());
     }
 
     #[test]
     fn several_corrections_in_one_draft() {
         let found = find(
-            "月が星を隠す塩平と、設計と石油の話",
-            "月が星を隠す掩蔽と、赤経と赤緯の話",
-            &words(&["掩蔽", "赤経", "赤緯"]),
+            "伝票を起こす仕分けと、形状と感謝の話",
+            "伝票を起こす仕訳と、計上と監査の話",
+            &words(&["仕訳", "計上", "監査"]),
         );
         let pairs: Vec<(&str, &str)> = found
             .iter()
@@ -291,7 +291,7 @@ mod tests {
             .collect();
         assert_eq!(
             pairs,
-            vec![("掩蔽", "塩平"), ("赤経", "設計"), ("赤緯", "石油")]
+            vec![("仕訳", "仕分け"), ("計上", "形状"), ("監査", "感謝")]
         );
     }
 

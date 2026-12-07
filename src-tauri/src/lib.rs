@@ -15,6 +15,7 @@ pub mod input;
 pub mod install;
 pub mod job;
 #[cfg(feature = "experimental-audio")]
+mod memory_apps;
 pub mod memory_gate;
 mod memory_prompt;
 pub mod migration;
@@ -496,6 +497,14 @@ fn engine_status(app: tauri::AppHandle) -> EngineStatus {
     EngineStatus::default()
 }
 
+/// The programs holding the most memory, for the diagnostics tab (shown, never logged).
+#[tauri::command]
+async fn memory_top_apps() -> Vec<memory_apps::AppMemory> {
+    tauri::async_runtime::spawn_blocking(|| memory_apps::top_apps(5))
+        .await
+        .unwrap_or_default()
+}
+
 #[tauri::command]
 fn diagnostics_snapshot(app: tauri::AppHandle) -> diagnostics::DiagnosticsSnapshot {
     app.state::<diagnostics::DiagnosticsStore>().snapshot()
@@ -896,7 +905,14 @@ pub fn run() {
                     "以前の設定・辞書・モデルを新しい保存場所へ引き継ぎました",
                 );
             }
-            app.manage(diagnostics::DiagnosticsStore::default());
+            // A few recent errors and slow recordings survive a restart (numbers only).
+            let diagnostics_store = match app.path().app_local_data_dir() {
+                Ok(dir) => diagnostics::DiagnosticsStore::with_history(
+                    dir.join("diagnostics-history.json"),
+                ),
+                Err(_) => diagnostics::DiagnosticsStore::default(),
+            };
+            app.manage(diagnostics_store);
             app.manage(candidates::CandidateStore::default());
             app.manage(candidates::ScreenWordStore::default());
             app.manage(install::Installers::default());
@@ -1091,6 +1107,7 @@ pub fn run() {
             capture_probe_enabled,
             engine_status,
             diagnostics_snapshot,
+            memory_top_apps,
             autostart_status,
             list_input_devices,
             preview_dictionary,

@@ -91,7 +91,7 @@ pub struct PolishSettings {
     #[serde(default = "default_anthropic_model")]
     pub anthropic_model: String,
     /// What the speaker usually talks about, given to the drafting model so that terms of
-    /// their field are written correctly (for example 衝 in astronomy).
+    /// their field are written correctly (for example 計上 in accounting).
     #[serde(default = "default_profile")]
     pub profile: String,
     /// When the chosen cloud service is slow, ask the other one (if its key is saved) and
@@ -204,7 +204,7 @@ pub enum InputDevice {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DictionarySettings {
     pub entries: Vec<DictionaryEntry>,
-    /// Terms of the user's fields (astronomy, planetariums …), one text the user edits.
+    /// Terms of the user's fields (accounting, law …), one text the user edits.
     #[serde(default = "crate::glossary::default_text")]
     pub glossary: String,
 }
@@ -224,7 +224,7 @@ pub struct DictionaryEntry {
     pub term: String,
     pub aliases: Vec<String>,
     pub enabled: bool,
-    /// When this term is the right one (for example "惑星が太陽と反対側に来る天文現象"),
+    /// When this term is the right one (for example "売上や費用を帳簿に記録すること"),
     /// for the drafting model; empty when not needed.
     #[serde(default)]
     pub note: String,

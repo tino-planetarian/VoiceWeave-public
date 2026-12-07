@@ -165,6 +165,7 @@ impl PipelineSender {
         if phase == IDLE {
             // A new session: typing is allowed again.
             COPY_ONLY.store(false, Ordering::Release);
+            STOP_NOTE.store(STOP_NONE, Ordering::Release);
         }
         if self
             .sender
@@ -1181,6 +1182,31 @@ enum Transcription {
 /// the next session starts.
 static COPY_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Why this session's recording stopped by itself, told with its outcome (the notice at
+/// the stop is not shown while the indicator is up). Cleared when the next session starts.
+static STOP_NOTE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(STOP_NONE);
+const STOP_NONE: u8 = 0;
+const STOP_MAX_DURATION: u8 = 1;
+const STOP_GAP: u8 = 2;
+
+/// The outcome message for a session whose recording stopped by itself, if any.
+fn stop_outcome_message(note: u8, outcome: &DeliveryOutcome) -> Option<&'static str> {
+    match (note, outcome) {
+        (STOP_MAX_DURATION, DeliveryOutcome::SentUnverified) => Some(
+            "300秒の上限で録音が自動的に止まりました。そこまでの内容を貼り付けました",
+        ),
+        (STOP_MAX_DURATION, DeliveryOutcome::CopiedOnly(reason))
+            if *reason != CopiedReason::Cancelled =>
+        {
+            Some("300秒の上限で録音が自動的に止まりました。そこまでの内容をコピーしました。Ctrl+Vで貼り付けてください")
+        }
+        (STOP_GAP, DeliveryOutcome::CopiedOnly(reason)) if *reason != CopiedReason::Cancelled => Some(
+            "録音中に音声が途切れたため、録音を止めました。途切れるまでの部分をクリップボードにコピーしました（入力はしていません）。確かめてからCtrl+Vで貼り付けてください",
+        ),
+        _ => None,
+    }
+}
+
 async fn deliver(
     app: &AppHandle,
     text: String,
@@ -1194,11 +1220,23 @@ async fn deliver(
         input::deliver_cancellable(&text, target, &cancellation, expected_generation)
     })
     .await;
+    if let Some(message) = outcome
+        .as_ref()
+        .ok()
+        .and_then(|outcome| stop_outcome_message(STOP_NOTE.load(Ordering::Acquire), outcome))
+    {
+        outcome_notice(app, message);
+        return outcome.map_err(|_| ());
+    }
     match &outcome {
         Ok(DeliveryOutcome::Cancelled) => {
             outcome_notice(app, "入力を取り消しました。直前の結果は保持しています")
         }
-        Ok(DeliveryOutcome::SentUnverified) => notice(app, "貼り付けを実行しました"),
+        Ok(DeliveryOutcome::SentUnverified) => match crate::memory_apps::advice_now() {
+            // Said once the indicator closes, at most every ten minutes.
+            Some(advice) => outcome_notice(app, advice),
+            None => notice(app, "貼り付けを実行しました"),
+        },
         Ok(DeliveryOutcome::CopiedOnly(CopiedReason::Cancelled)) => outcome_notice(
             app,
             "入力を取り消しました。結果はクリップボードと直前の結果にあります",
@@ -1499,6 +1537,11 @@ async fn on_capture_event(event: CaptureEvent, context: PipelineContext<'_>) -> 
                 overlay.transcribing();
             }
             if reason == CaptureStopReason::Fault || result.is_err() {
+                if diagnostics.stream_error_kind == Some(BackendKind::Xrun) {
+                    if let Some(metrics) = metrics.as_mut().filter(|metrics| metrics.id == id) {
+                        metrics.report.audio_gap = Some(true);
+                    }
+                }
                 if coordinator.capture_failed(id) {
                     overlay.hide();
                     let (code, _) = result
@@ -1556,6 +1599,10 @@ async fn on_capture_event(event: CaptureEvent, context: PipelineContext<'_>) -> 
                 // typed, so the user reads it before pasting. Kept as the last error so
                 // the diagnostics still show where the gap happened.
                 COPY_ONLY.store(true, Ordering::Release);
+                STOP_NOTE.store(STOP_GAP, Ordering::Release);
+                if let Some(metrics) = metrics.as_mut().filter(|metrics| metrics.id == id) {
+                    metrics.report.audio_gap = Some(true);
+                }
                 diagnostic_failure_at(
                     app,
                     metrics,
@@ -1574,6 +1621,7 @@ async fn on_capture_event(event: CaptureEvent, context: PipelineContext<'_>) -> 
                 );
                 notice(app, "録音中に音声が途切れたため、録音を止めました。途切れるまでの部分を認識し、入力はせずクリップボードにコピーします");
             } else if reason == CaptureStopReason::MaxDuration {
+                STOP_NOTE.store(STOP_MAX_DURATION, Ordering::Release);
                 notice(app, "300秒の上限で録音を停止しました。認識中です");
             } else {
                 notice(app, "録音を停止しました。認識中です");
@@ -1688,7 +1736,7 @@ async fn on_capture_event(event: CaptureEvent, context: PipelineContext<'_>) -> 
             } else {
                 // Topics only for a recording recognized in one go: while speaking, the
                 // earlier parts already serve as context and the second pass added time
-                // without better terms (synthetic astronomy speech, 2026-10-13).
+                // without better terms (synthetic field-specific speech, 2026-10-13).
                 let active_worker = worker.handle_mut().expect("checked above");
                 active_worker.set_topics(if streamed.is_none() {
                     glossary_topics(app)
@@ -3065,6 +3113,26 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recording_that_stopped_by_itself_says_why_with_its_outcome() {
+        let sent = DeliveryOutcome::SentUnverified;
+        let copied = DeliveryOutcome::CopiedOnly(CopiedReason::NoTarget);
+        let cancelled = DeliveryOutcome::CopiedOnly(CopiedReason::Cancelled);
+        assert!(
+            stop_outcome_message(STOP_MAX_DURATION, &sent).is_some_and(|message| message
+                .contains("300秒")
+                && message.contains("貼り付けました"))
+        );
+        assert!(stop_outcome_message(STOP_MAX_DURATION, &copied)
+            .is_some_and(|message| message.contains("コピーしました")));
+        assert!(stop_outcome_message(STOP_GAP, &copied)
+            .is_some_and(|message| message.contains("入力はしていません")));
+        // A gap is never typed, so no message claims it was; cancels keep their own.
+        assert_eq!(stop_outcome_message(STOP_GAP, &sent), None);
+        assert_eq!(stop_outcome_message(STOP_MAX_DURATION, &cancelled), None);
+        assert_eq!(stop_outcome_message(STOP_NONE, &sent), None);
+    }
 
     #[test]
     fn a_new_copy_starts_a_new_text_otherwise_the_last_one_can_be_revised() {

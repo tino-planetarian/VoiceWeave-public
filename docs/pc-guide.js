@@ -16,9 +16,9 @@
   };
   const outcomes = {
     turbo: ['標準（turbo）', 'PC内・GPU高速化', '◈', '#first'],
+    accuracy: ['高精度（large-v3）', 'PC内・精度重視', '◎', '#first'],
     groq: ['Groq', 'クラウドで認識', '☁', '#groq'],
     parakeet: ['Parakeet 日本語', 'PC内・CPUで認識', '≋', '#first'],
-    accuracy: ['高精度（large-v3）', 'PC内・精度重視', '◎', '#first'],
     outside: ['動作条件外', '', '⊘', '#install'],
     check: ['条件を確認', '', '⌕', '#install']
   };

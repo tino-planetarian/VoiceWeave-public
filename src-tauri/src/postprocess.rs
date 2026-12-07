@@ -474,11 +474,11 @@ mod paragraph_tests {
 
     #[test]
     fn breaks_come_before_topic_words_and_closings() {
-        let text = "今日は来週のプラネタリウム投影の準備について話します。まず番組の台本ですが、昨日の時点で八割ほどできています。残りは土星の衝の場面だけです。次に映像の方ですが、フルドーム用の素材がまだ二本足りません。これは外注先に今週中にお願いする予定です。それから当日の受付についてです。予約の人数が多いので、受付を二人に増やしたいと考えています。最後に、終わった後の片付けは全員でやりましょう。";
+        let text = "今日は来週の新製品発表会の準備について話します。まず配布資料ですが、昨日の時点で八割ほどできています。残りは価格表のページだけです。次に会場の方ですが、展示用のパネルがまだ二枚足りません。これは外注先に今週中にお願いする予定です。それから当日の受付についてです。予約の人数が多いので、受付を二人に増やしたいと考えています。最後に、終わった後の片付けは全員でやりましょう。";
         let (split, breaks) = paragraphs(text);
         assert_eq!(breaks, 4);
-        assert!(split.contains("話します。\n\nまず番組"));
-        assert!(split.contains("だけです。\n\n次に映像"));
+        assert!(split.contains("話します。\n\nまず配布"));
+        assert!(split.contains("だけです。\n\n次に会場"));
         assert!(split.contains("予定です。\n\nそれから当日"));
         assert!(split.contains("考えています。\n\n最後に"));
         // Only blank lines are added.

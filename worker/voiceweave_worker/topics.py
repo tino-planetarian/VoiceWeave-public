@@ -1,11 +1,11 @@
 """Hints from the topic of what was just said (a second recognition pass).
 
-The app sends the field glossary as topics: one list of terms per glossary line (planet
-phenomena, sky coordinates, constellations, planetarium words, ...). When the first
+The app sends the field glossary as topics: one list of terms per glossary line (one
+topic per line). When the first
 transcript of a part already contains a term of some topics, the other terms of those
-topics are likely in the same speech, misheard as common words (赤経 written as 設計).
+topics are likely in the same speech, misheard as common words (計上 written as 形状).
 Recognizing the part again with them as hints fixed some of these: on synthetic
-astronomy speech the terms written right went from 62.1% to 69.7%
+field-specific speech the terms written right went from 62.1% to 69.7%
 (scripts/eval/eval-terms.py, hints "topic120", 2026-10-13). No topic, no second pass.
 """
 from __future__ import annotations
