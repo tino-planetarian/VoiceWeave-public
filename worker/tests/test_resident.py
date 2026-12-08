@@ -10,6 +10,16 @@ def test_the_minimum_stays_within_the_floor_and_the_cap():
     assert resident.minimum_for(10 * 1024**3) == resident.CAP_BYTES
 
 
+def test_a_small_pc_keeps_less():
+    gib = 1024**3
+    assert resident.cap_for(None) == resident.CAP_BYTES
+    assert resident.cap_for(32 * gib) == resident.CAP_BYTES
+    assert resident.cap_for(16 * gib) == resident.CAP_BYTES
+    assert resident.cap_for(8 * gib) == gib
+    assert resident.cap_for(2 * gib) == resident.FLOOR_BYTES
+    assert resident.minimum_for(3 * gib, 8 * gib) == gib
+
+
 def test_the_request_never_fails_loudly():
     result = resident.keep_resident()
     if sys.platform == "win32":

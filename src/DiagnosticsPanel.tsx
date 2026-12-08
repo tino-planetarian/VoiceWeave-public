@@ -47,7 +47,7 @@ export type DiagnosticsSnapshot = {
   recent_errors?: Array<{ at: number; earlier_run: boolean; report: FailureReport }>;
   recent_slow?: SlowRecord[];
   history_problem?: "unreadable" | "not_saved" | null;
-  gaps?: { since: number; bands: GapBand[] };
+  gaps?: GapStats;
   summary?: {
     attempts: number;
     delivered: number;
@@ -78,7 +78,9 @@ type SlowRecord = {
   memory: MemoryState | null; gpu: GpuMemory | null; local_ai?: boolean;
   retry_ms?: number | null; polish_ms?: number | null; punctuation_ms?: number | null;
 };
-type GapBand = { recordings: number; start_gaps: number; mid_gaps: number };
+type GapBand = { recordings: number; start_gaps: number; mid_gaps: number; start_failures?: number; other_faults?: number };
+// faults_since: when start-up failures and other faults began to be counted (0: not yet).
+type GapStats = { since: number; bands: GapBand[]; faults_since?: number };
 const bandLabels = ["80%未満", "80〜89%", "90%以上"];
 // Wall-clock times of the kept records, in the PC's own time zone.
 const when = (at: number) => new Date(at * 1000).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -106,10 +108,18 @@ function slowLine(record: SlowRecord) {
   if (record.local_ai) parts.push("PC内のAIを使う設定");
   return parts.join(" · ");
 }
-function gapLines(gaps: { since: number; bands: GapBand[] }) {
-  return gaps.bands.map((band, index) => band.recordings === 0 ? null
-    : `録音開始時のメモリ ${bandLabels[index]}: 録音 ${band.recordings} 回 · 途中の音切れ ${band.mid_gaps} 回 · 開始直後の欠落 ${band.start_gaps} 回`)
+// Gaps in the middle, warnings at the start, too many gaps at the start and other
+// microphone faults are counted apart (review 2026-12, N-11).
+function gapLines(gaps: GapStats) {
+  const faults = (gaps.faults_since ?? 0) > 0;
+  const lines = gaps.bands.map((band, index) => band.recordings === 0 ? null
+    : `録音開始時のメモリ ${bandLabels[index]}: 録音 ${band.recordings} 回 · 途中の音切れ ${band.mid_gaps} 回 · 開始直後の欠落 ${band.start_gaps} 回`
+      + (faults ? ` · 開始時の失敗 ${band.start_failures ?? 0} 回 · ほかの録音障害 ${band.other_faults ?? 0} 回` : ""))
     .filter((line): line is string => line !== null);
+  if (faults && gaps.faults_since !== gaps.since && lines.length > 0) {
+    lines.push(`（開始時の失敗・ほかの録音障害は ${when(gaps.faults_since ?? 0)} から）`);
+  }
+  return lines;
 }
 
 type DurationStats = { count: number; median_ms: number; p90_ms: number; max_ms: number };
@@ -299,7 +309,8 @@ function MemoryApps() {
   };
   return <div className="diagnostic-summary">
     <p>メモリを多く使っているアプリ</p>
-    <p className="detail">メモリの空きが少ないと、認識が遅くなったり録音が途切れたりします。使っていない大きなアプリを閉じると改善します。</p>
+    <p className="detail">メモリの空きが少ないと、認識が遅くなったり録音が途切れたりします。使っていない大きなアプリを閉じると改善することがあります。</p>
+    <p className="detail">数字は各アプリが確保しているメモリ（同じアプリの複数の処理は合計）で、閉じたときに空く量とは限りません。調べられないアプリは含みません。</p>
     <button type="button" onClick={() => void look()} disabled={busy}>{busy ? "調べています…" : "今の状態を調べる"}</button>
     {apps && (apps.length
       ? <ol className="memory-apps">{apps.map((app) => <li key={app.name}>{app.name} · {(app.mb / 1024).toFixed(1)} GB</li>)}</ol>

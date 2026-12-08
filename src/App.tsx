@@ -8,7 +8,7 @@ import appIcon from "./assets/voiceweave-icon.png";
 import { DiagnosticsPanel, newerDiagnostics, type DiagnosticsSnapshot } from "./DiagnosticsPanel";
 import { mergeSettings, sameValue } from "./settingsMerge";
 import { GpuPanel, type CudaOutcome, type CudaProgress, type CudaStatus } from "./GpuPanel";
-import { ModelPanel, type ModelAvailability } from "./ModelPanel";
+import { ModelPanel, ModelProgress, type ModelAvailability } from "./ModelPanel";
 import { MicrophoneSelect, type InputDevice, type Microphone } from "./MicrophoneSelect";
 import { DictionaryEditor, type DictionaryEntry, type DictionaryPreview } from "./DictionaryEditor";
 import { DictionarySuggestions } from "./DictionarySuggestions";
@@ -131,6 +131,8 @@ function App() {
   const refreshMicrophones = () => invoke<Microphone[]>("list_input_devices")
     .then(setMicrophones).catch(() => setMicrophones([]));
   const [modelProgress, setModelProgress] = useState<CudaProgress | null>(null);
+  // The model being installed (null: not known, as after reopening this window).
+  const [modelPreset, setModelPreset] = useState<string | null>(null);
   // For the punctuation choice: is there an NVIDIA GPU? (Ollama is checked by OllamaGuide.)
   const [nvidiaGpu, setNvidiaGpu] = useState<boolean | null>(null);
   useEffect(() => {
@@ -149,7 +151,7 @@ function App() {
   function startModelInstall(source: string | null) {
     setModelOutcome(null);
     invoke("install_model", { source, preset: null })
-      .then(() => setModelInstalling(true))
+      .then(() => { setModelPreset("standard"); setModelInstalling(true); })
       .catch((error) => setNotice(`モデルの導入を開始できません: ${String(error)}`));
   }
 
@@ -378,7 +380,7 @@ function App() {
   const installModel = (preset: "accurate" | "parakeet-ja" | "parakeet-en") => {
     setModelOutcome(null);
     invoke("install_model", { source: null, preset })
-      .then(() => setModelInstalling(true))
+      .then(() => { setModelPreset(preset); setModelInstalling(true); })
       .catch((error) => setNotice(`モデルの導入を開始できません: ${String(error)}`));
   };
   const installed = (preset: string) => models.some((model) => model.preset === preset && model.files_present);
@@ -479,7 +481,11 @@ function App() {
             <p className="detail">英語のときはこのキーで録音します。{cloudMode ? "クラウドの方式なので、Groqへ英語として送ります。" : "標準（turbo）・高精度（large-v3）は、同じモデルで英語として聞きます（追加のモデルは要りません）。Parakeet 日本語は日本語専用のため、英語用のモデル（Parakeet 英語版・CPUで動作、準備に約15秒、メモリ約1GB）を一緒に使います。"}句読点と大文字は認識が付けます。日本語向けの整形（言いよどみの除去・段落分け・F9の整形）は使いません。</p>
             {settings.shortcuts.english_enabled && !cloudMode && settings.recognition.preset === "parakeet-ja" && !installed("parakeet-en") && <div className="alias-row">
               <p className="detail warning">Parakeet 日本語で英語を使うには、英語用のモデル（約0.7GB）の導入が必要です。</p>
-              <button type="button" disabled={modelInstalling} onClick={() => installModel("parakeet-en")}>英語のモデルを導入（約0.7GB）</button>
+              {modelInstalling && modelPreset === "parakeet-en"
+                ? <ModelProgress preset="parakeet-en" progress={modelProgress} onCancel={() => void invoke("cancel_model_install")} />
+                : <button type="button" disabled={modelInstalling} onClick={() => installModel("parakeet-en")}>英語のモデルを導入（約0.7GB）</button>}
+              {!modelInstalling && modelPreset === "parakeet-en" && modelOutcome === "failed"
+                && <p role="alert" className="status">英語のモデルを導入できませんでした。通信状況と空き容量を確認して、もう一度お試しください。</p>}
             </div>}
             {settings.shortcuts.english_enabled && <div>
               <ShortcutInput label="英語で録音の開始・停止" value={englishKey} disabled={settingsBusy}
@@ -629,6 +635,7 @@ function App() {
           <ModelPanel
             standard={models.find((model) => model.preset === "standard")}
             installing={modelInstalling}
+            installingPreset={modelPreset}
             progress={modelProgress}
             outcome={modelOutcome}
             onDownload={() => startModelInstall(null)}

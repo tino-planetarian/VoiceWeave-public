@@ -138,7 +138,18 @@ fn release(held: HotkeyStatus) {
     }
 }
 
+fn shortcut_keys(bindings: Bindings) -> [Option<u32>; 5] {
+    [
+        Some(bindings.record.virtual_key),
+        Some(bindings.repaste.virtual_key),
+        bindings.polish.map(|key| key.virtual_key),
+        bindings.compose.map(|key| key.virtual_key),
+        bindings.english.map(|key| key.virtual_key),
+    ]
+}
+
 fn register_all(bindings: Bindings) -> HotkeyStatus {
+    crate::input::set_shortcut_keys(shortcut_keys(bindings));
     HotkeyStatus {
         record: register(RECORD_ID, bindings.record),
         repaste: register(REPASTE_ID, bindings.repaste),
@@ -167,6 +178,7 @@ fn rebind(
     }
     // One of them is taken by another program: put the previous set back.
     release(status);
+    crate::input::set_shortcut_keys(shortcut_keys(current));
     Err(HotkeyStatus {
         record: held.record && register(RECORD_ID, current.record),
         repaste: held.repaste && register(REPASTE_ID, current.repaste),

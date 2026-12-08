@@ -314,6 +314,19 @@ pub struct AttemptReport {
     pub cloud_model: Option<String>,
     /// The recording stopped at a gap in the audio (an Xrun after the start).
     pub audio_gap: Option<bool>,
+    /// The recording failed for another reason than a gap in the middle (review 2026-12,
+    /// N-11): counted apart, so start-up trouble is not taken for a gap in speech.
+    pub capture_fault: Option<CaptureFault>,
+}
+
+/// A recording that failed, apart from a gap in the middle. Fixed values only.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureFault {
+    /// More gaps at the start than tolerated: the device was not delivering audio.
+    StartupGaps,
+    /// Any other stream error (a microphone removed, lost samples, ...).
+    Other,
 }
 
 /// The loudest moment (dB below full scale, 0 = loudest possible) and the time that
@@ -473,6 +486,13 @@ pub struct GapBand {
     pub start_gaps: u64,
     /// Recordings stopped by a gap in the middle.
     pub mid_gaps: u64,
+    /// Recordings that failed with more gaps at the start than tolerated (counted from
+    /// 0.3.19; older files read 0).
+    #[serde(default)]
+    pub start_failures: u64,
+    /// Recordings that failed for any other reason of the microphone stream (from 0.3.19).
+    #[serde(default)]
+    pub other_faults: u64,
 }
 
 #[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -481,6 +501,10 @@ pub struct GapStats {
     pub since: u64,
     /// Memory in use when recording began: under 80 %, 80 to 89 %, 90 % or more.
     pub bands: [GapBand; 3],
+    /// When the start-up failures and other faults began to be counted (0.3.19; 0: not
+    /// yet). Counts before then do not include them.
+    #[serde(default)]
+    pub faults_since: u64,
 }
 
 impl GapStats {
@@ -494,6 +518,9 @@ impl GapStats {
         if self.since == 0 {
             self.since = now;
         }
+        if self.faults_since == 0 {
+            self.faults_since = now;
+        }
         let band = &mut self.bands[match memory.load_percent {
             0..=79 => 0,
             80..=89 => 1,
@@ -505,6 +532,11 @@ impl GapStats {
         }
         if report.audio_gap == Some(true) {
             band.mid_gaps += 1;
+        }
+        match report.capture_fault {
+            Some(CaptureFault::StartupGaps) => band.start_failures += 1,
+            Some(CaptureFault::Other) => band.other_faults += 1,
+            None => {}
         }
     }
 }
@@ -926,6 +958,7 @@ impl SessionMetrics {
                 cloud_fallback: None,
                 cloud_model: None,
                 audio_gap: None,
+                capture_fault: None,
             },
             gpu_job: None,
             began,
@@ -1042,6 +1075,18 @@ mod tests {
         slow.startup_xruns = Some(1);
         slow.audio_gap = Some(true);
         store.completed(slow);
+        // A recording that failed with too many gaps at the start, counted apart (N-11).
+        let mut failed = SessionMetrics::new(
+            Uuid::new_v4(),
+            10,
+            DiagnosticModel::Standard,
+            Instant::now(),
+        )
+        .finish(Outcome::Failed);
+        failed.memory_start = Some(memory);
+        failed.capture_callbacks = Some(3);
+        failed.capture_fault = Some(CaptureFault::StartupGaps);
+        store.completed(failed);
         let mut quick =
             SessionMetrics::new(Uuid::new_v4(), 9, DiagnosticModel::Standard, Instant::now())
                 .finish(Outcome::SentUnverified);
@@ -1062,9 +1107,11 @@ mod tests {
         assert_eq!(
             restarted.gaps.bands[2],
             GapBand {
-                recordings: 1,
+                recordings: 2,
                 start_gaps: 1,
-                mid_gaps: 1
+                mid_gaps: 1,
+                start_failures: 1,
+                other_faults: 0,
             }
         );
         assert!(restarted.gaps.since > 0);

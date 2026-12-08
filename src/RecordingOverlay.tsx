@@ -3,10 +3,11 @@ import { listen } from "@tauri-apps/api/event";
 import "./RecordingOverlay.css";
 
 const BAR_SHAPES = [0.58, 0.85, 1, 0.75, 0.52];
-// A recording stops by itself after this long (MAX_CAPTURE_SECONDS in audio.rs).
-const MAX_SECONDS = 300;
-// The last part of a recording counts down, so the stop does not come as a surprise.
-const COUNTDOWN_SECONDS = 30;
+// The indicator's width (WIDTH, CLOUD_BADGE and ENGLISH_BADGE in overlay.rs): the window
+// is wider while the live text is shown, and the indicator keeps its own size.
+export function pillWidth(cloud: boolean, english: boolean): number {
+  return 188 + (cloud ? 62 : 0) + (english ? 70 : 0);
+}
 // "hidden": blank (fully transparent), drawn just before the window hides, so the next
 // showing never starts with the previous picture.
 type OverlayPhase = "recording" | "transcribing" | "polishing" | "notice" | "hidden";
@@ -25,19 +26,11 @@ export default function RecordingOverlay() {
   // Recording started with the English shortcut: said the whole time too.
   const [english, setEnglish] = useState(false);
   // Seconds left before the automatic stop, shown only near the end (null: not yet).
+  // Sent by the app from the clock that stops the recording (review 2026-12, N-14).
   const [remaining, setRemaining] = useState<number | null>(null);
 
   useEffect(() => {
-    if (phase !== "recording") {
-      setRemaining(null);
-      return;
-    }
-    const started = Date.now();
-    const timer = window.setInterval(() => {
-      const left = Math.max(0, Math.ceil(MAX_SECONDS - (Date.now() - started) / 1000));
-      setRemaining(left <= COUNTDOWN_SECONDS ? left : null);
-    }, 500);
-    return () => window.clearInterval(timer);
+    if (phase !== "recording") setRemaining(null);
   }, [phase]);
 
   useEffect(() => {
@@ -48,6 +41,13 @@ export default function RecordingOverlay() {
     let unlistenText: (() => void) | undefined;
     let unlistenGuess: (() => void) | undefined;
     let unlistenMode: (() => void) | undefined;
+    let unlistenLeft: (() => void) | undefined;
+    void listen<number | null>("overlay_seconds_left", (event) => {
+      if (active) setRemaining(typeof event.payload === "number" ? event.payload : null);
+    }).then((off) => {
+      if (active) unlistenLeft = off;
+      else off();
+    });
     void listen<string>("overlay_mode", (event) => {
       if (active) {
         setCloud(event.payload.startsWith("cloud"));
@@ -100,7 +100,7 @@ export default function RecordingOverlay() {
       if (active) unlistenPhase = off;
       else off();
     });
-    return () => { active = false; unlisten?.(); unlistenPhase?.(); unlistenNotice?.(); unlistenText?.(); unlistenGuess?.(); unlistenMode?.(); };
+    return () => { active = false; unlisten?.(); unlistenPhase?.(); unlistenNotice?.(); unlistenText?.(); unlistenGuess?.(); unlistenMode?.(); unlistenLeft?.(); };
   }, []);
 
   const activity = Math.min(1, Math.sqrt(level) * 2.2);
@@ -110,6 +110,7 @@ export default function RecordingOverlay() {
     <div className="overlay-stack">
     {(preview || guess) && phase !== "notice" && <div className="overlay-preview"><span>{preview}<span className="overlay-guess">{guess}</span></span></div>}
     <div className={phase === "notice" ? "recording-pill notice-pill" : "recording-pill"} role="status"
+      style={phase === "notice" ? undefined : { maxWidth: pillWidth(cloud, english) }}
       aria-label={phase === "recording" ? "録音中" : phase === "transcribing" ? "書き起こし中" : phase === "polishing" ? "整形中" : message}>
       {phase === "notice" ? (
         <span className="notice-label">{message}</span>

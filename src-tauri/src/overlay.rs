@@ -299,6 +299,11 @@ impl RecordingOverlay {
             .app
             .emit_to(LABEL, "audio_level", level.clamp(0.0, 1.0));
     }
+
+    /// Seconds left before the automatic stop, shown near the end (None: not shown).
+    pub fn seconds_left(&self, left: Option<u64>) {
+        let _ = self.app.emit_to(LABEL, "overlay_seconds_left", left);
+    }
 }
 
 impl Drop for RecordingOverlay {

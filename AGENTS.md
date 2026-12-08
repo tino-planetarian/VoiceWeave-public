@@ -16,7 +16,7 @@ Windows専用の常駐アプリ。Tauri 2（Rust）＋ React / TypeScript の画
   - `recording.rs`（録音）、`streaming.rs`（話しながらの認識）、`worker.rs`（ワーカーとの通信）、`engine.rs`（モデルの切り替えと巻き戻し）。
   - 後処理: `postprocess.rs`（暴走・決まり文句・言いよどみ）、`dictionary.rs`、`glossary.rs`、`spoken.rs`（言い直し・数字）、句読点は規則か `polish.rs`（Ollama）。
   - `polish.rs`（整形の指示とOllama通信）、`cloud.rs`（OpenAI・Anthropic・Groq）、`ollama.rs`・`ollama_install.rs`。
-  - `input.rs`（貼り付けとクリップボード）、`hotkeys.rs`、`screen.rs`（画面の言葉の読み取り）、`session_guard.rs`（ロック・スリープ）、`memory_gate.rs`（メモリ不足時の切り替え）、`diagnostics.rs`、`settings.rs`、`lib.rs`（画面から呼ぶコマンド）。
+  - `input.rs`（貼り付けとクリップボード）、`hotkeys.rs`、`screen.rs`（画面の言葉の読み取り）、`session_guard.rs`（ロック・スリープ）、`memory_gate.rs`（メモリ不足時の切り替え）、`memory_apps.rs`（メモリの案内と、多く使っているアプリ）、`memory_prompt.rs`（その案内の窓）、`diagnostics.rs`、`settings.rs`、`lib.rs`（画面から呼ぶコマンド）。
 - `worker/voiceweave_worker/`（Python）: `__main__.py`（通信の入口）、`sherpa_engine.py`（Parakeet）、`short_window.py`・`streaming.py`（Whisperの高速認識）、`model_install.py`・`cuda_install.py`（導入）。モデルの取得元は `*_catalog.json` に固定revisionで書く。
 - `scripts/`: ビルド・起動・試験・評価の道具。
 
@@ -43,7 +43,7 @@ cd src-tauri; cargo test --all-targets
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --features experimental-audio -- -D warnings
 ```
 
-インストーラー: `scripts/build-worker.ps1`（ワーカーをPyInstallerで固める）のあと `npm.cmd run tauri -- build --bundles nsis`。出力は `src-tauri/target/release/bundle/nsis/`。Windowsのユーザー名がビルドに埋め込まれないよう、`RUSTFLAGS='--remap-path-prefix=C:\Users\<名前>=C:\Users\user'` を付けるとよい。
+インストーラー: ワーカーを変えたときは `scripts/build-worker.ps1`（PyInstallerで固める）、続けて `scripts/build-installer.ps1`。出力は `src-tauri/target/release/bundle/nsis/`。このスクリプトはWindowsのユーザー名とプロジェクトのフォルダーがビルドに埋め込まれないよう置き換え、`scripts/check-distribution.py` で本体・ワーカー・インストーラーの中身を検査する（空白を含むフォルダーでは動かない）。
 
 フォルダーを移動したあと、古いビルドの残り（`src-tauri/target/`）が原因でビルドが失敗したら、その中の該当フォルダーを消して作り直す。
 

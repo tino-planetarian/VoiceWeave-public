@@ -5,6 +5,12 @@ With little free memory, Windows moved most of the worker out to the page file
 the disk: a 70-second recording took 10 to 12 seconds instead of under 2. After the
 model is ready, the worker asks Windows to keep at least its current working set in
 memory (a hard minimum). Best effort: if Windows refuses, nothing changes.
+
+On a PC with little memory the same minimum would push everything else out instead
+(review 2026-12, G-16): the cap shrinks with the installed memory (an eighth of it, at
+most 2 GB; a 16 GB PC keeps 2 GB as before). Lifting the minimum while memory is nearly
+full was not done: that is when the paging above made recognition slow, and the trade
+against recording gaps has not been measured.
 """
 from __future__ import annotations
 
@@ -20,9 +26,17 @@ TOKEN_ADJUST_PRIVILEGES = 0x20
 TOKEN_QUERY = 0x8
 
 
-def minimum_for(working_set: int) -> int:
+def cap_for(total_physical: int | None) -> int:
+    """The most kept in memory: an eighth of the installed memory, between the floor and
+    2 GB (unknown memory: 2 GB, as before)."""
+    if not total_physical:
+        return CAP_BYTES
+    return max(FLOOR_BYTES, min(CAP_BYTES, total_physical // 8))
+
+
+def minimum_for(working_set: int, total_physical: int | None = None) -> int:
     """The minimum to ask for: the current working set, within the floor and the cap."""
-    return max(FLOOR_BYTES, min(working_set, CAP_BYTES))
+    return max(FLOOR_BYTES, min(working_set, cap_for(total_physical)))
 
 
 def keep_resident() -> int | None:
@@ -47,6 +61,19 @@ def keep_resident() -> int | None:
             ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
             ("PagefileUsage", ctypes.c_size_t),
             ("PeakPagefileUsage", ctypes.c_size_t),
+        ]
+
+    class MEMORYSTATUSEX(ctypes.Structure):
+        _fields_ = [
+            ("dwLength", wintypes.DWORD),
+            ("dwMemoryLoad", wintypes.DWORD),
+            ("ullTotalPhys", ctypes.c_ulonglong),
+            ("ullAvailPhys", ctypes.c_ulonglong),
+            ("ullTotalPageFile", ctypes.c_ulonglong),
+            ("ullAvailPageFile", ctypes.c_ulonglong),
+            ("ullTotalVirtual", ctypes.c_ulonglong),
+            ("ullAvailVirtual", ctypes.c_ulonglong),
+            ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
         ]
 
     class LUID(ctypes.Structure):
@@ -74,7 +101,14 @@ def keep_resident() -> int | None:
     counters.cb = ctypes.sizeof(counters)
     if not kernel32.K32GetProcessMemoryInfo(process, ctypes.byref(counters), counters.cb):
         return None
-    minimum = minimum_for(counters.WorkingSetSize)
+    status = MEMORYSTATUSEX()
+    status.dwLength = ctypes.sizeof(status)
+    kernel32.GlobalMemoryStatusEx.argtypes = [ctypes.c_void_p]
+    total = int(status.ullTotalPhys) if kernel32.GlobalMemoryStatusEx(ctypes.byref(status)) else None
+    kernel32.SetProcessWorkingSetSizeEx.argtypes = [
+        wintypes.HANDLE, ctypes.c_size_t, ctypes.c_size_t, wintypes.DWORD,
+    ]
+    minimum = minimum_for(counters.WorkingSetSize, total)
 
     # Raising the minimum needs this privilege, which ordinary users hold but have off.
     token = wintypes.HANDLE()
@@ -87,9 +121,6 @@ def keep_resident() -> int | None:
         finally:
             kernel32.CloseHandle(token)
 
-    kernel32.SetProcessWorkingSetSizeEx.argtypes = [
-        wintypes.HANDLE, ctypes.c_size_t, ctypes.c_size_t, wintypes.DWORD,
-    ]
     ok = kernel32.SetProcessWorkingSetSizeEx(
         process,
         minimum,

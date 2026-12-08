@@ -108,6 +108,18 @@ test('recent errors, slow recordings and gap counts are listed and copied, numbe
   assert.match(text, /最近の遅かった回/);
   assert.match(text, /音切れの集計/);
   assert.match(text, /整形 2\.100 秒 · PC内のAIを使う設定/);
+  // Counted before 0.3.19: no start-up failures or other faults are claimed.
+  assert.doesNotMatch(text, /開始時の失敗/);
+});
+
+test('start-up failures and other microphone faults are counted apart from gaps', () => {
+  const snapshot = {
+    revision: 4, latest: null, last_error: null,
+    gaps: { since: 1764800000, faults_since: 1765200000, bands: [{ recordings: 3, start_gaps: 1, mid_gaps: 0, start_failures: 1, other_faults: 2 }, { recordings: 0, start_gaps: 0, mid_gaps: 0 }, { recordings: 0, start_gaps: 0, mid_gaps: 0 }] },
+  };
+  const text = component.diagnosticsText(snapshot);
+  assert.match(text, /途中の音切れ 0 回 · 開始直後の欠落 1 回 · 開始時の失敗 1 回 · ほかの録音障害 2 回/);
+  assert.match(text, /開始時の失敗・ほかの録音障害は .+ から/);
 });
 
 test('a history that could not be read or saved is said on screen and in the copy', () => {

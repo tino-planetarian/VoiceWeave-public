@@ -124,11 +124,6 @@
   font-weight: 600;
 }
 
-/* With the live text the window is wider; the indicator keeps its own size. */
-.recording-pill:not(.notice-pill) {
-  max-width: 188px;
-}
-
 /* The part still being spoken: a guess that may change, so it is shown lighter. */
 .overlay-guess {
   color: rgba(247, 249, 255, .55);

@@ -110,6 +110,24 @@ fn key_is_down(key: u16) -> bool {
     (unsafe { GetAsyncKeyState(i32::from(key)) } as u16 & 0x8000) != 0
 }
 
+/// The keys of the app's own shortcuts, as registered (0: none). The text is sent only
+/// after they are released too, not just F8 and V (review 2026-12, G-19).
+static SHORTCUT_KEYS: [std::sync::atomic::AtomicU16; 5] = [
+    std::sync::atomic::AtomicU16::new(0),
+    std::sync::atomic::AtomicU16::new(0),
+    std::sync::atomic::AtomicU16::new(0),
+    std::sync::atomic::AtomicU16::new(0),
+    std::sync::atomic::AtomicU16::new(0),
+];
+
+/// Called when the shortcuts are registered: the keys to wait for before typing.
+pub fn set_shortcut_keys(keys: [Option<u32>; 5]) {
+    for (slot, key) in SHORTCUT_KEYS.iter().zip(keys) {
+        let key = key.and_then(|key| u16::try_from(key).ok()).unwrap_or(0);
+        slot.store(key, std::sync::atomic::Ordering::Release);
+    }
+}
+
 fn wait_for_released_keys() -> bool {
     const KEYS: [u16; 10] = [
         VK_LCONTROL,
@@ -125,7 +143,13 @@ fn wait_for_released_keys() -> bool {
     ];
     let deadline = Instant::now() + Duration::from_secs(1);
     loop {
-        if KEYS.iter().all(|key| !key_is_down(*key)) {
+        let shortcuts_released = SHORTCUT_KEYS.iter().all(|slot| {
+            match slot.load(std::sync::atomic::Ordering::Acquire) {
+                0 => true,
+                key => !key_is_down(key),
+            }
+        });
+        if shortcuts_released && KEYS.iter().all(|key| !key_is_down(*key)) {
             return true;
         }
         if Instant::now() >= deadline {

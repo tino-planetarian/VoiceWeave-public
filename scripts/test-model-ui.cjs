@@ -43,3 +43,19 @@ test('installed model, progress and outcomes are stated plainly', () => {
   assert.match(render({ outcome: 'failed' }), /導入できませんでした/);
   assert.match(render({ outcome: 'cancelled' }), /何も変更していません/);
 });
+
+test('the model being installed is named with its own size (review 2026-12, G-18)', () => {
+  const downloading = { phase: 'downloading', completed: 10, total: 100 };
+  const standard = render({ installing: true, progress: downloading });
+  assert.match(standard, /標準モデル（turbo）: ダウンロード中（約1\.6GB。/);
+  const accurate = render({ installing: true, installingPreset: 'accurate', progress: downloading });
+  assert.match(accurate, /高精度モデル（large-v3）: ダウンロード中（約3GB。/);
+  assert.doesNotMatch(accurate, /1\.6GB/);
+  // Not known (the window reopened during an install): no name or size is guessed.
+  const unknown = render({ installing: true, installingPreset: null, progress: downloading });
+  assert.match(unknown, /<p role="status">ダウンロード中（回線によっては/);
+  const { ModelProgress } = load('ModelPanel.tsx');
+  const english = renderToStaticMarkup(React.createElement(ModelProgress, { preset: 'parakeet-en', progress: downloading, onCancel() {} }));
+  assert.match(english, /英語のモデル（Parakeet 英語版）: ダウンロード中（約0\.7GB。/);
+  assert.match(english, /導入を取り消す/);
+});

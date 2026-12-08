@@ -2,7 +2,7 @@ use crate::audio::{
     AudioCapture, AudioError, AudioTap, CaptureStopTimings, CapturedAudio, MAX_CAPTURE_SECONDS,
 };
 use crate::diagnostics::BackendKind;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -68,6 +68,9 @@ pub struct CaptureService {
     level_bits: Arc<AtomicU32>,
     callbacks: Arc<AtomicUsize>,
     frames: Arc<AtomicUsize>,
+    /// Milliseconds left before the recording in progress stops by itself, on the clock
+    /// that stops it (u64::MAX: nothing is being recorded).
+    left_ms: Arc<AtomicU64>,
     /// The recording in progress, for reading its audio while it continues.
     tap: Arc<Mutex<Option<AudioTap>>>,
 }
@@ -95,6 +98,8 @@ impl CaptureService {
         let frames = Arc::new(AtomicUsize::new(0));
         let worker_callbacks = callbacks.clone();
         let worker_frames = frames.clone();
+        let left_ms = Arc::new(AtomicU64::new(u64::MAX));
+        let worker_left = left_ms.clone();
         let tap: Arc<Mutex<Option<AudioTap>>> = Arc::new(Mutex::new(None));
         let worker_tap = tap.clone();
         thread::Builder::new()
@@ -104,8 +109,8 @@ impl CaptureService {
                     incoming,
                     outgoing,
                     worker_level,
-                    worker_callbacks,
-                    worker_frames,
+                    (worker_callbacks, worker_frames),
+                    worker_left,
                     worker_tap,
                     max_duration,
                 )
@@ -116,8 +121,18 @@ impl CaptureService {
             level_bits,
             callbacks,
             frames,
+            left_ms,
             tap,
         })
+    }
+
+    /// Whole seconds left (rounded up) before the recording in progress stops by itself,
+    /// measured where the stop is decided; None when nothing is being recorded.
+    pub fn seconds_left(&self) -> Option<u64> {
+        match self.left_ms.load(Ordering::Acquire) {
+            u64::MAX => None,
+            left => Some(left.div_ceil(1000)),
+        }
     }
 
     /// Read access to the recording in progress, if any.
@@ -232,8 +247,9 @@ fn run_capture_thread(
     incoming: Receiver<Command>,
     outgoing: SyncSender<CaptureEvent>,
     level_bits: Arc<AtomicU32>,
-    callbacks: Arc<AtomicUsize>,
-    frames: Arc<AtomicUsize>,
+    // Callbacks and frames received by the recording in progress.
+    (callbacks, frames): (Arc<AtomicUsize>, Arc<AtomicUsize>),
+    left_ms: Arc<AtomicU64>,
     tap: Arc<Mutex<Option<AudioTap>>>,
     max_duration: Duration,
 ) {
@@ -328,6 +344,9 @@ fn run_capture_thread(
             None => {}
         }
 
+        if active.is_none() {
+            left_ms.store(u64::MAX, Ordering::Release);
+        }
         if let Some((session_id, capture)) = active.as_ref() {
             level_bits.store(capture.level().to_bits(), Ordering::Release);
             let (callback_count, frame_count) = capture.capture_counts();
@@ -335,6 +354,10 @@ fn run_capture_thread(
             frames.store(frame_count, Ordering::Release);
             let time_limit_reached =
                 started_at.is_some_and(|start| start.elapsed() >= max_duration);
+            let left = started_at.map_or(u64::MAX - 1, |start| {
+                max_duration.saturating_sub(start.elapsed()).as_millis() as u64
+            });
+            left_ms.store(left.min(u64::MAX - 1), Ordering::Release);
             if capture.has_capture_fault() || capture.max_duration_reached() || time_limit_reached {
                 let session_id = *session_id;
                 let reason = if capture.has_capture_fault() {

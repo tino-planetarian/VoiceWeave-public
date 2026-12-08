@@ -83,6 +83,8 @@ APIキーはWindowsの資格情報マネージャーに保存され、ファイ�
 
 Windowsの「設定」→「アプリ」→「インストールされているアプリ」から VoiceWeave をアンインストールします。認識モデルと設定は `%LOCALAPPDATA%\local.voiceweave.app` と `%APPDATA%\local.voiceweave.app` に残るので、不要なら削除してください。
 
+PC内のAI（Ollama）は、VoiceWeaveの画面から導入した場合も別のアプリとして入っているため、VoiceWeaveを消しても残ります。ほかに使っていなければ、同じ「インストールされているアプリ」から Ollama もアンインストールしてください。AIのモデル（数GB）は `%USERPROFILE%\.ollama` に残ることがあるので、不要なら削除してください。
+
 ## 自分で改造したい人へ
 
 ソースコードはこのリポジトリにあります。開発の手引きは [AGENTS.md](AGENTS.md) です（AIに開発を手伝わせるときも、まずこれを読ませてください）。

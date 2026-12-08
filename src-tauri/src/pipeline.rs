@@ -1225,6 +1225,10 @@ const STOP_GAP: u8 = 2;
 const STOP_LOCKED: u8 = 3;
 const STOP_RESUMED: u8 = 4;
 
+/// The last part of a recording counts down on the indicator, so the automatic stop does
+/// not come as a surprise.
+const COUNTDOWN_SECONDS: u64 = 30;
+
 /// Set when a recognition on this PC was cancelled: the worker was cleared (an interrupted
 /// request is never reused), so the engine is prepared again at the next tick instead of
 /// staying unavailable until the user presses "prepare again".
@@ -1278,11 +1282,27 @@ fn mid_recording_gap(
                 .is_some_and(|(_, audio_ms, _)| audio_ms >= 100))
 }
 
+/// A failed recording that was not a gap in the middle: more gaps at the start than
+/// tolerated, or another stream error (review 2026-12, N-11).
+fn capture_fault(
+    diagnostics: &crate::recording::CaptureDiagnostics,
+) -> crate::diagnostics::CaptureFault {
+    if diagnostics.stream_error_kind == Some(BackendKind::Xrun)
+        && diagnostics.startup_xruns >= crate::audio::MAX_STARTUP_XRUNS
+    {
+        crate::diagnostics::CaptureFault::StartupGaps
+    } else {
+        crate::diagnostics::CaptureFault::Other
+    }
+}
+
 /// The outcome message for a session whose recording stopped by itself, if any.
 fn stop_outcome_message(note: u8, outcome: &DeliveryOutcome) -> Option<&'static str> {
     match (note, outcome) {
+        // The keys were sent; whether the window took them is not known (review 2026-12,
+        // N-14).
         (STOP_MAX_DURATION, DeliveryOutcome::SentUnverified) => Some(
-            "300秒の上限で録音が自動的に止まりました。そこまでの内容を貼り付けました",
+            "300秒の上限で録音が自動的に止まりました。そこまでの内容の貼り付けを実行しました。入力されたか確かめてください",
         ),
         (STOP_MAX_DURATION, DeliveryOutcome::CopiedOnly(reason))
             if *reason != CopiedReason::Cancelled =>
@@ -1297,6 +1317,20 @@ fn stop_outcome_message(note: u8, outcome: &DeliveryOutcome) -> Option<&'static 
         ),
         (STOP_RESUMED, DeliveryOutcome::CopiedOnly(reason)) if *reason != CopiedReason::Cancelled => Some(
             "スリープから復帰したため、録音を止めました。結果はクリップボードにコピーしました（入力はしていません）。確かめてからCtrl+Vで貼り付けてください",
+        ),
+        // Neither typed nor copied: the reason for the stop is still said.
+        (
+            STOP_MAX_DURATION,
+            DeliveryOutcome::ClipboardUnavailable | DeliveryOutcome::SendFailed(_),
+        ) => Some("300秒の上限で録音が自動的に止まりましたが、結果を入力・コピーできませんでした。直前の結果は保持しています（再入力のショートカットで入力できます）"),
+        (STOP_GAP, DeliveryOutcome::ClipboardUnavailable | DeliveryOutcome::SendFailed(_)) => Some(
+            "録音中に音声が途切れたため録音を止めましたが、結果をコピーできませんでした。直前の結果は保持しています（再入力のショートカットで入力できます）",
+        ),
+        (STOP_LOCKED, DeliveryOutcome::ClipboardUnavailable | DeliveryOutcome::SendFailed(_)) => Some(
+            "画面がロックされたため録音を止めましたが、結果をコピーできませんでした。直前の結果は保持しています（再入力のショートカットで入力できます）",
+        ),
+        (STOP_RESUMED, DeliveryOutcome::ClipboardUnavailable | DeliveryOutcome::SendFailed(_)) => Some(
+            "スリープから復帰したため録音を止めましたが、結果をコピーできませんでした。直前の結果は保持しています（再入力のショートカットで入力できます）",
         ),
         _ => None,
     }
@@ -1642,9 +1676,11 @@ async fn on_capture_event(event: CaptureEvent, context: PipelineContext<'_>) -> 
             if reason == CaptureStopReason::Fault || result.is_err() {
                 // Counted as a gap in the middle only when it was one: not more gaps at
                 // the start than tolerated, which fail before any speech (N-11/G-03).
-                if mid_recording_gap(reason, &diagnostics) {
-                    if let Some(metrics) = metrics.as_mut().filter(|metrics| metrics.id == id) {
+                if let Some(metrics) = metrics.as_mut().filter(|metrics| metrics.id == id) {
+                    if mid_recording_gap(reason, &diagnostics) {
                         metrics.report.audio_gap = Some(true);
+                    } else if reason == CaptureStopReason::Fault {
+                        metrics.report.capture_fault = Some(capture_fault(&diagnostics));
                     }
                 }
                 if coordinator.capture_failed(id) {
@@ -2750,6 +2786,8 @@ pub async fn run(
     }
     let mut ticker = tokio::time::interval(Duration::from_millis(20));
     let mut level_tick = false;
+    // The countdown shown near the automatic stop (the last COUNTDOWN_SECONDS).
+    let mut shown_left: Option<u64> = None;
     let mut active_generation = cancellation.load(Ordering::Acquire);
     let mut polish_session: Option<crate::settings::PolishSettings> = None;
     // Compose mode for this recording: the copied reference text (maybe empty).
@@ -3096,7 +3134,20 @@ pub async fn run(
                 }
                 level_tick = !level_tick;
                 if level_tick && matches!(coordinator.session, SessionState::Recording(_)) {
-                    overlay.level(capture.lock().expect("capture lock").level());
+                    let (level, left) = {
+                        let capture = capture.lock().expect("capture lock");
+                        (capture.level(), capture.seconds_left())
+                    };
+                    overlay.level(level);
+                    // Measured by the clock that stops the recording, not the screen's
+                    // own (review 2026-12, N-14).
+                    let left = left.filter(|left| *left <= COUNTDOWN_SECONDS);
+                    if left != shown_left {
+                        overlay.seconds_left(left);
+                        shown_left = left;
+                    }
+                } else if !matches!(coordinator.session, SessionState::Recording(_)) {
+                    shown_left = None;
                 }
                 // Recognition while speaking: about once a second, send the audio since
                 // the last cut. The worker is idle while recording. The waits for the local
@@ -3307,6 +3358,24 @@ mod tests {
             CaptureStopReason::Gap,
             &diagnostics(Some(BackendKind::Xrun), Some(200))
         ));
+        // Failures that are not gaps in the middle are told apart (N-11): the 11th gap
+        // at the start, against the 10 tolerated, is a start-up failure.
+        let mut eleventh = diagnostics(Some(BackendKind::Xrun), Some(20));
+        eleventh.startup_xruns = crate::audio::MAX_STARTUP_XRUNS;
+        assert_eq!(
+            capture_fault(&eleventh),
+            crate::diagnostics::CaptureFault::StartupGaps
+        );
+        let mut ninth = diagnostics(Some(BackendKind::Xrun), Some(20));
+        ninth.startup_xruns = crate::audio::MAX_STARTUP_XRUNS - 1;
+        assert_eq!(
+            capture_fault(&ninth),
+            crate::diagnostics::CaptureFault::Other
+        );
+        assert_eq!(
+            capture_fault(&unplugged),
+            crate::diagnostics::CaptureFault::Other
+        );
     }
 
     #[test]
@@ -3314,11 +3383,20 @@ mod tests {
         let sent = DeliveryOutcome::SentUnverified;
         let copied = DeliveryOutcome::CopiedOnly(CopiedReason::NoTarget);
         let cancelled = DeliveryOutcome::CopiedOnly(CopiedReason::Cancelled);
-        assert!(
-            stop_outcome_message(STOP_MAX_DURATION, &sent).is_some_and(|message| message
-                .contains("300秒")
-                && message.contains("貼り付けました"))
-        );
+        assert!(stop_outcome_message(STOP_MAX_DURATION, &sent)
+            .is_some_and(|message| message.contains("300秒")
+                && message.contains("貼り付けを実行しました")
+                && message.contains("確かめて")));
+        // Neither typed nor copied: the stop is still explained.
+        for note in [STOP_MAX_DURATION, STOP_GAP, STOP_LOCKED, STOP_RESUMED] {
+            for failed in [
+                DeliveryOutcome::ClipboardUnavailable,
+                DeliveryOutcome::SendFailed(5),
+            ] {
+                assert!(stop_outcome_message(note, &failed)
+                    .is_some_and(|message| message.contains("直前の結果は保持")));
+            }
+        }
         assert!(stop_outcome_message(STOP_MAX_DURATION, &copied)
             .is_some_and(|message| message.contains("コピーしました")));
         assert!(stop_outcome_message(STOP_GAP, &copied)

@@ -14,7 +14,7 @@ const ADVICE_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// A PC with less memory than this in total is told about the cloud mode too.
 const SMALL_PC_MB: u64 = 12 * 1024;
 
-pub const ADVICE: &str = "メモリの空きが少なくなっています。使っていない大きなアプリやブラウザーのタブを閉じると、認識が速く安定します（設定の「診断」で、多く使っているアプリを確かめられます）";
+pub const ADVICE: &str = "メモリの空きが少なくなっています。使っていない大きなアプリやブラウザーのタブを閉じると、認識が速く安定しやすくなります（設定の「診断」で、多く使っているアプリを確かめられます）";
 pub const ADVICE_SMALL_PC: &str = "メモリの空きが少なくなっています。使っていない大きなアプリを閉じてください。このPCはメモリが少ないため、設定の「クラウドで認識」も向いています";
 
 /// The advice for this memory state, or None when there is enough memory.
@@ -112,11 +112,7 @@ pub fn top_apps(count: usize) -> Vec<AppMemory> {
                         .position(|&unit| unit == 0)
                         .unwrap_or(entry.szExeFile.len());
                     let name = program_name(&String::from_utf16_lossy(&entry.szExeFile[..length]));
-                    let bytes = counters.PrivateUsage as u64;
-                    match totals.iter_mut().find(|(known, _)| *known == name) {
-                        Some((_, total)) => *total += bytes,
-                        None => totals.push((name, bytes)),
-                    }
+                    add_up(&mut totals, name, counters.PrivateUsage as u64);
                 }
             }
             more = Process32NextW(snapshot, &mut entry) != 0;
@@ -124,6 +120,16 @@ pub fn top_apps(count: usize) -> Vec<AppMemory> {
         CloseHandle(snapshot);
     }
     largest(totals, count)
+}
+
+/// Processes of one program count together. The figure is the memory each process has
+/// been promised (private commit), not what it holds in physical memory now; processes
+/// this app may not read are left out (review 2026-12, N-16).
+fn add_up(totals: &mut Vec<(String, u64)>, name: String, bytes: u64) {
+    match totals.iter_mut().find(|(known, _)| *known == name) {
+        Some((_, total)) => *total += bytes,
+        None => totals.push((name, bytes)),
+    }
 }
 
 fn program_name(file: &str) -> String {
@@ -178,6 +184,17 @@ mod tests {
     #[test]
     fn processes_of_one_program_add_up_and_the_largest_come_first() {
         assert_eq!(program_name("firefox.exe"), "firefox");
+        let mut totals = Vec::new();
+        add_up(&mut totals, program_name("chrome.exe"), 200 << 20);
+        add_up(&mut totals, program_name("Code.exe"), 50 << 20);
+        add_up(&mut totals, program_name("chrome.exe"), 300 << 20);
+        assert_eq!(
+            totals,
+            vec![
+                ("chrome".to_owned(), 500 << 20),
+                ("Code".to_owned(), 50 << 20)
+            ]
+        );
         let top = largest(
             vec![
                 ("a".into(), 300 << 20),

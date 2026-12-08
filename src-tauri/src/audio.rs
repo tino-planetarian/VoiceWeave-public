@@ -315,7 +315,7 @@ fn gap_only(shared: &Shared) -> bool {
 }
 
 /// Gaps tolerated at the start; more mean the device is not delivering audio at all.
-const MAX_STARTUP_XRUNS: usize = 10;
+pub const MAX_STARTUP_XRUNS: usize = 10;
 
 fn mark_stream_error(shared: &Shared, kind: cpal::ErrorKind) {
     if kind == cpal::ErrorKind::Xrun {
