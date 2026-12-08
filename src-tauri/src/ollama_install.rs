@@ -127,6 +127,7 @@ fn download(app: &AppHandle, folder: &Path) -> Result<PathBuf, &'static str> {
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|_| "no_curl")?;
+    crate::job::contain_std_child(&child);
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break,
@@ -162,7 +163,8 @@ fn download(app: &AppHandle, folder: &Path) -> Result<PathBuf, &'static str> {
     }
 }
 
-fn install(app: &AppHandle) -> Result<(), &'static str> {
+/// Download, check and open Ollama's installer. Returns it running, with its file.
+fn install(app: &AppHandle) -> Result<(std::process::Child, PathBuf), &'static str> {
     let folder = app
         .path()
         .app_local_data_dir()
@@ -176,10 +178,18 @@ fn install(app: &AppHandle) -> Result<(), &'static str> {
         let _ = std::fs::remove_file(&file);
         return Err("signature_invalid");
     }
-    Command::new(&file)
-        .spawn()
-        .map(drop)
-        .map_err(|_| "launch_failed")
+    // The check takes seconds: a cancel during it is honoured (review 2026-12, G-15).
+    if CANCEL_INSTALL.load(Ordering::Acquire) {
+        let _ = std::fs::remove_file(&file);
+        return Err("cancelled");
+    }
+    match Command::new(&file).spawn() {
+        Ok(child) => Ok((child, file)),
+        Err(_) => {
+            let _ = std::fs::remove_file(&file);
+            Err("launch_failed")
+        }
+    }
 }
 
 /// Start the download, check and launch in the background (one at a time).
@@ -190,13 +200,26 @@ pub fn start_install(app: &AppHandle) -> Result<(), &'static str> {
     CANCEL_INSTALL.store(false, Ordering::Release);
     let app = app.clone();
     std::thread::spawn(move || {
-        let last = match install(&app) {
-            Ok(()) => progress("launched"),
-            Err("cancelled") => progress("cancelled"),
-            Err(code) => failed(code),
+        let launched = match install(&app) {
+            Ok(launched) => {
+                emit(&app, "ollama_install", progress("launched"));
+                Some(launched)
+            }
+            Err("cancelled") => {
+                emit(&app, "ollama_install", progress("cancelled"));
+                None
+            }
+            Err(code) => {
+                emit(&app, "ollama_install", failed(code));
+                None
+            }
         };
-        emit(&app, "ollama_install", last);
         INSTALLING.store(false, Ordering::Release);
+        // The installer (about 1 GB) is removed once it closes (review 2026-12, G-15).
+        if let Some((mut child, file)) = launched {
+            let _ = child.wait();
+            let _ = std::fs::remove_file(&file);
+        }
     });
     Ok(())
 }
@@ -256,6 +279,7 @@ fn pull(app: &AppHandle, model: &str) -> Result<(), &'static str> {
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|_| "launch_failed")?;
+    crate::job::contain_std_child(&child);
     let mut output = child.stderr.take().ok_or("launch_failed")?;
     // The reading runs apart so that a cancel can end the program while it is silent.
     let (sender, receiver) = std::sync::mpsc::channel::<Option<u32>>();

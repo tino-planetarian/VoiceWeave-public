@@ -178,9 +178,30 @@ pub fn has_key(provider: Provider) -> bool {
     load_key(provider).is_some()
 }
 
-pub fn delete_key(provider: Provider) {
+/// Remove the saved key. A key that was not there counts as removed; any other failure,
+/// or a key still readable afterwards, is an error (review 2026-12, N-07: a failed
+/// deletion was reported as done).
+pub fn delete_key(provider: Provider) -> Result<(), String> {
     let name = wide(provider.credential_name());
-    unsafe { CredDeleteW(name.as_ptr(), CRED_TYPE_GENERIC, 0) };
+    let deleted = unsafe { CredDeleteW(name.as_ptr(), CRED_TYPE_GENERIC, 0) } != 0;
+    let error = if deleted {
+        0
+    } else {
+        unsafe { GetLastError() }
+    };
+    deletion_result(deleted, error, has_key(provider))
+}
+
+/// Windows' "Element not found": there was no key to delete.
+const ERROR_NOT_FOUND: u32 = 1168;
+
+fn deletion_result(deleted: bool, error: u32, still_there: bool) -> Result<(), String> {
+    if still_there || !(deleted || error == ERROR_NOT_FOUND) {
+        return Err(
+            "APIキーを削除できませんでした。Windowsの資格情報マネージャーで確かめてください".into(),
+        );
+    }
+    Ok(())
 }
 
 // ---- HTTPS (WinHTTP) ----
@@ -668,6 +689,17 @@ impl Timed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_deletion_succeeds_only_when_the_key_is_gone() {
+        assert!(deletion_result(true, 0, false).is_ok());
+        // There was no key to delete.
+        assert!(deletion_result(false, ERROR_NOT_FOUND, false).is_ok());
+        // Refused (for example access denied), or still readable afterwards.
+        assert!(deletion_result(false, 5, true).is_err());
+        assert!(deletion_result(false, 5, false).is_err());
+        assert!(deletion_result(true, 0, true).is_err());
+    }
 
     #[test]
     fn an_answer_cut_off_at_the_output_limit_is_not_used() {

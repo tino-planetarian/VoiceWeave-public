@@ -34,8 +34,8 @@ const settings = {
 };
 
 const replies: Record<string, unknown> = {
-  "plugin:app|version": "0.3.16",
-  probe_worker: { version: "0.3.16" },
+  "plugin:app|version": "0.3.18",
+  probe_worker: { version: "0.3.18" },
   get_settings: { settings, recovered: false },
   hotkey_status: { record: true, repaste: true, polish: scene === "polish", compose: scene === "polish", english: false },
   development_build: false, input_probe_enabled: false, capture_probe_enabled: true,

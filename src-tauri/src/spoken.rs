@@ -290,6 +290,9 @@ fn ends_with(chars: &[char], word: &str) -> bool {
     chars.ends_with(&word)
 }
 
+/// Words that join a number to the one before it when read out.
+const SPOKEN_JOINS: [&str; 4] = ["てん", "マイナス", "プラス", "ドット"];
+
 /// The item that ends `before`: (where it starts, what kind).
 fn item_before(before: &[char]) -> Option<(usize, Item)> {
     let len = before.len();
@@ -340,7 +343,15 @@ fn item_before(before: &[char]) -> Option<(usize, Item)> {
                 | '~'
                 | '～'
                 | '点'
-        );
+                // The full-width hyphen the Japanese IME types, the long vowel mark and
+                // the middle dot of "三・五割" (review 2026-12, G-09).
+                | '－'
+                | 'ー'
+                | '・'
+        )
+        // Read out before tidy_numbers turns them into signs: "1てん5秒" (Parakeet writes
+        // the decimal point this way), "マイナス3度".
+        || SPOKEN_JOINS.iter().any(|word| ends_with(&before[..start], word));
     (start < number_end && !continues).then_some((start, Item::Counted(unit)))
 }
 
@@ -538,6 +549,11 @@ mod tests {
         for raw in [
             "3.5秒、いや4秒かかった",
             "-3秒、いや4秒",
+            "1てん5秒、いや2秒",
+            "マイナス3度、いや4度",
+            "プラス3点、いや4点",
+            "－3点、いや4点",
+            "三・五割、いや四割",
             "1,000円、いや2000円です",
             "10〜12時、いや13時",
             "三点五秒、いや四秒",

@@ -46,6 +46,7 @@ export type DiagnosticsSnapshot = {
   last_error: FailureReport | null;
   recent_errors?: Array<{ at: number; earlier_run: boolean; report: FailureReport }>;
   recent_slow?: SlowRecord[];
+  history_problem?: "unreadable" | "not_saved" | null;
   gaps?: { since: number; bands: GapBand[] };
   summary?: {
     attempts: number;
@@ -74,7 +75,8 @@ type SlowRecord = {
   at: number; earlier_run: boolean; attempt: number; model: keyof typeof modelLabels;
   stop_to_complete_ms: number; audio_ms: number | null; worker_ms: number | null;
   path: keyof typeof pathLabels | null; fallback_reason: keyof typeof reasonLabels | null;
-  memory: MemoryState | null; gpu: GpuMemory | null; local_model: string | null;
+  memory: MemoryState | null; gpu: GpuMemory | null; local_ai?: boolean;
+  retry_ms?: number | null; polish_ms?: number | null; punctuation_ms?: number | null;
 };
 type GapBand = { recordings: number; start_gaps: number; mid_gaps: number };
 const bandLabels = ["80%未満", "80〜89%", "90%以上"];
@@ -87,6 +89,10 @@ function errorLine(record: { at: number; earlier_run: boolean; report: FailureRe
   const memory = report.memory ? ` · メモリ ${report.memory.load_percent}%（仮想 ${report.memory.commit_percent}%）` : "";
   return `${when(record.at)}${runLabel(record.earlier_run)} 試行 ${report.attempt}: ${stageLabels[report.stage] ?? report.stage} / ${report.code}${report.backend_kind ? ` / ${report.backend_kind}` : ""}${position}${memory}`;
 }
+const historyProblemLabels = {
+  unreadable: "前回までの診断履歴を読み込めませんでした。元のファイルは diagnostics-history.broken.json として残し、今回は空の履歴から始めています",
+  not_saved: "診断履歴を保存できませんでした。最近の記録は、起動し直すと残りません",
+} as const;
 function slowLine(record: SlowRecord) {
   const parts = [`${when(record.at)}${runLabel(record.earlier_run)} 試行 ${record.attempt}: ${seconds(record.stop_to_complete_ms)}`, modelLabels[record.model]];
   if (record.audio_ms != null) parts.push(`録音 ${(record.audio_ms / 1000).toFixed(1)} 秒`);
@@ -94,7 +100,10 @@ function slowLine(record: SlowRecord) {
   if (record.path === "short_fallback") parts.push(`通常処理に切り替え${record.fallback_reason ? `（${reasonLabels[record.fallback_reason]}）` : ""}`);
   if (record.memory) parts.push(`メモリ ${record.memory.load_percent}%（仮想 ${record.memory.commit_percent}%）`);
   if (record.gpu) parts.push(`GPU空き ${((record.gpu.total_mb - record.gpu.used_mb) / 1024).toFixed(1)} GB${record.gpu.ollama ? "（Ollama使用中）" : ""}`);
-  if (record.local_model) parts.push(`PC内のAI ${record.local_model}`);
+  if (record.retry_ms != null) parts.push(`再準備 ${seconds(record.retry_ms)}`);
+  if (record.punctuation_ms != null) parts.push(`句読点 ${seconds(record.punctuation_ms)}`);
+  if (record.polish_ms != null) parts.push(`整形 ${seconds(record.polish_ms)}`);
+  if (record.local_ai) parts.push("PC内のAIを使う設定");
   return parts.join(" · ");
 }
 function gapLines(gaps: { since: number; bands: GapBand[] }) {
@@ -234,6 +243,7 @@ export function diagnosticsText(snapshot: DiagnosticsSnapshot | null): string {
     if (failure.memory) lines.push(`  メモリ: 使用率 ${failure.memory.load_percent}% / 空き ${(failure.memory.available_mb / 1024).toFixed(1)} GB / 仮想メモリ ${failure.memory.commit_percent}%`);
     if (failure.gpu) lines.push(`  GPUメモリ: ${gpuLine(failure.gpu)}`);
   }
+  if (snapshot.history_problem) lines.push("", historyProblemLabels[snapshot.history_problem]);
   if (snapshot.recent_errors?.length) {
     lines.push("", "最近のエラー（新しい順、起動し直しても残る）:", ...snapshot.recent_errors.map((record) => `  ${errorLine(record)}`));
   }
@@ -253,7 +263,8 @@ export function diagnosticsText(snapshot: DiagnosticsSnapshot | null): string {
     if (latest.cloud_fallback) lines.push(`クラウドで認識できず（${cloudFallbackLabels[latest.cloud_fallback] ?? latest.cloud_fallback}）、PCで認識`);
     if (latest.gpu) lines.push(`録音中のGPUメモリ: ${gpuLine(latest.gpu)}`);
     lines.push(...memoryLines(latest));
-    if (latest.local_model) lines.push(`PC内のAI: ${latest.local_model}`);
+    // The model's name is not copied: it comes from the settings (review 2026-12, N-10).
+    if (latest.local_model) lines.push("PC内のAI: 使う設定");
     if (latest.loudness) lines.push(`音の大きさ: ${loudnessLine(latest.loudness)}`);
     if (latest.stream_parts != null) lines.push(`話しながらの認識: ${latest.stream_parts} 区間を先に処理${latest.stream_rescued ? `（認識し直し ${latest.stream_rescued}）` : ""}`);
     if (latest.stream_failure) lines.push(`話しながらの認識をやめた理由: ${streamFailureLabels[latest.stream_failure] ?? latest.stream_failure}`);
@@ -323,6 +334,7 @@ export function DiagnosticsPanel({ snapshot }: { snapshot: DiagnosticsSnapshot |
     {/* Scrolls inside its own box, so opening it does not lengthen the window. */}
     <div className="diagnostics-body">
     <p className="detail">処理時間・エラー・件数の数字だけを記録します（音声・認識本文は含みません）。最近のエラーと遅かった回（各5件まで）と音切れの集計は、起動し直しても残ります。そのほかはアプリ終了時に消えます。</p>
+    {snapshot?.history_problem && <p className="detail" role="status">{historyProblemLabels[snapshot.history_problem]}</p>}
     {snapshot?.summary && <SummaryView summary={snapshot.summary} />}
     {failure && <div className="diagnostic-error" role="status">
       <p>最後のエラー · 試行 {failure.attempt}: {stageLabels[failure.stage] ?? failure.stage}</p>
@@ -363,7 +375,7 @@ export function DiagnosticsPanel({ snapshot }: { snapshot: DiagnosticsSnapshot |
       {latest.cloud_fallback && <p className="detail">クラウドで認識できず（{cloudFallbackLabels[latest.cloud_fallback] ?? latest.cloud_fallback}）、このPCで認識しました</p>}
       {latest.gpu && <p className="detail">録音中のGPUメモリ: {gpuLine(latest.gpu)}</p>}
       {memoryLines(latest).map((line) => <p className="detail" key={line.slice(0, 8)}>{line}</p>)}
-      {latest.local_model && <p className="detail">PC内のAI（Ollama）: {latest.local_model} を使用（GPUのメモリを認識と分け合います）</p>}
+      {latest.local_model && <p className="detail">PC内のAI（Ollama）: {latest.local_model} を使う設定（GPUのメモリを認識と分け合います）</p>}
       {latest.loudness && <p className="detail">音の大きさ: {loudnessLine(latest.loudness)}</p>}
       {latest.tentative_previews ? <p className="detail">録音中の仮の表示: {latest.tentative_previews} 回 · 最も遅かった回 {seconds(latest.tentative_max_ms)}</p> : null}
       {latest.fillers_removed != null && <p className="detail">言いよどみの除去: {latest.fillers_removed} 件</p>}

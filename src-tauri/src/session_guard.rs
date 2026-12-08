@@ -6,15 +6,20 @@
 //! is unlocked.
 //!
 //! No window procedure is needed: while the lock screen is shown, the input desktop cannot
-//! be opened; after sleep, the clock jumps between two ticks of this watcher.
+//! be opened; after sleep, the time slept shows as the difference between a clock that
+//! counts sleep (GetTickCount64) and one that does not (QueryUnbiasedInterruptTime). A
+//! watcher stalled by paging moves both alike, so it is not taken for sleep (review
+//! 2026-12, G-04: the gap between ticks alone was).
 
 use crate::pipeline::PipelineSender;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tauri::AppHandle;
 use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, OpenInputDesktop};
+use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+use windows_sys::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
 
 const TICK: Duration = Duration::from_millis(500);
-/// A gap this long between two ticks means the PC slept.
+/// This much time slept between two ticks means the PC slept.
 const SLEEP_GAP: Duration = Duration::from_secs(5);
 /// DESKTOP_SWITCHDESKTOP: refused for the lock screen's desktop.
 const SWITCH_DESKTOP: u32 = 0x0100;
@@ -32,13 +37,14 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// `locked`: the input desktop is not available now. `gap`: time since the last tick.
-    /// Reports the moment of locking once (not at every tick while locked), and a wake-up.
-    pub fn observe(&mut self, locked: bool, gap: Duration) -> Option<Reason> {
+    /// `locked`: the input desktop is not available now. `slept`: time the PC slept since
+    /// the last tick. Reports the moment of locking once (not at every tick while
+    /// locked), and a wake-up.
+    pub fn observe(&mut self, locked: bool, slept: Duration) -> Option<Reason> {
         let was_locked = std::mem::replace(&mut self.locked, locked);
         if locked && !was_locked {
             Some(Reason::Locked)
-        } else if gap > SLEEP_GAP {
+        } else if slept > SLEEP_GAP {
             Some(Reason::Resumed)
         } else {
             None
@@ -59,26 +65,35 @@ fn input_desktop_available() -> bool {
     }
 }
 
+/// Milliseconds including sleep, and milliseconds excluding it.
+fn clocks() -> (u64, u64) {
+    let mut unbiased = 0_u64;
+    // SAFETY: plain Win32 calls writing to a local.
+    unsafe {
+        QueryUnbiasedInterruptTime(&mut unbiased);
+        (GetTickCount64(), unbiased / 10_000)
+    }
+}
+
+/// Time slept between two readings of `clocks`.
+fn slept_between(before: (u64, u64), after: (u64, u64)) -> Duration {
+    let total = after.0.saturating_sub(before.0);
+    let awake = after.1.saturating_sub(before.1);
+    Duration::from_millis(total.saturating_sub(awake))
+}
+
 /// Watch for the rest of the run; stops the session in progress (if any).
 pub fn start(app: AppHandle, pipeline: PipelineSender) {
     std::thread::spawn(move || {
         let mut watch = Watch::default();
-        let mut last = Instant::now();
+        let mut last = clocks();
         loop {
             std::thread::sleep(TICK);
-            let now = Instant::now();
-            let gap = now.duration_since(last);
+            let now = clocks();
+            let slept = slept_between(last, now);
             last = now;
-            if let Some(reason) = watch.observe(!input_desktop_available(), gap) {
-                let message = match reason {
-                    Reason::Locked => {
-                        "画面がロックされたため、録音を止めました。入力はせず、結果はクリップボードにコピーします"
-                    }
-                    Reason::Resumed => {
-                        "スリープから復帰したため、録音を止めました。入力はせず、結果はクリップボードにコピーします"
-                    }
-                };
-                pipeline.keep_after_lock(&app, message);
+            if let Some(reason) = watch.observe(!input_desktop_available(), slept) {
+                pipeline.keep_after_lock(&app, reason == Reason::Resumed);
             }
         }
     });
@@ -113,5 +128,24 @@ mod tests {
         assert_eq!(watch.observe(false, TICKS), None);
         // A brief stall of the app itself is not a sleep.
         assert_eq!(watch.observe(false, Duration::from_secs(2)), None);
+    }
+
+    #[test]
+    fn only_time_the_awake_clock_missed_counts_as_sleep() {
+        // A watcher stalled for 8 s by paging: both clocks moved alike.
+        assert_eq!(
+            slept_between((1_000, 1_000), (9_000, 9_000)),
+            Duration::ZERO
+        );
+        // 90 s asleep: only the clock that counts sleep moved on.
+        assert_eq!(
+            slept_between((1_000, 1_000), (91_500, 1_500)),
+            Duration::from_secs(90)
+        );
+        // Readings never make a negative time.
+        assert_eq!(
+            slept_between((5_000, 5_000), (5_000, 6_000)),
+            Duration::ZERO
+        );
     }
 }

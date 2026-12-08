@@ -253,6 +253,11 @@ fn consume<T: CaptureSample>(data: &[T], shared: &Shared, carry: &mut Vec<f32>) 
         let boosted = boost_capture_thread();
         shared.priority_boosted.store(boosted, Ordering::Release);
     }
+    // After the first failure nothing more is kept: a rescued recording ends where the
+    // gap happened, instead of joining the audio before and after it.
+    if shared.failed.load(Ordering::Acquire) {
+        return;
+    }
     let Ok(mut samples) = shared.samples.try_lock() else {
         shared.overflow.store(true, Ordering::Release);
         return;
@@ -323,10 +328,11 @@ fn mark_stream_error(shared: &Shared, kind: cpal::ErrorKind) {
         callbacks == 0 || shared.frame_count.load(Ordering::Acquire) < shared.startup_frames;
     if kind == cpal::ErrorKind::Xrun
         && starting
-        && shared.startup_xruns.fetch_add(1, Ordering::AcqRel) < MAX_STARTUP_XRUNS
+        && shared.startup_xruns.load(Ordering::Acquire) < MAX_STARTUP_XRUNS
     {
         // The start may have gaps, before anyone speaks: a warning the caller must see,
         // not a failure. Seen 2026-12-06: three in the first 0.05 s stopped a recording.
+        shared.startup_xruns.fetch_add(1, Ordering::AcqRel);
     } else {
         // Remember where the first fatal error happened, to tell a start-up gap from
         // one in the middle of speech. Later errors keep the first position.
@@ -340,9 +346,11 @@ fn mark_stream_error(shared: &Shared, kind: cpal::ErrorKind) {
                 Ordering::Release,
             );
         }
-        if kind == cpal::ErrorKind::Xrun {
+        if kind == cpal::ErrorKind::Xrun && !starting {
             shared.mid_xrun.store(true, Ordering::Release);
         } else {
+            // Any other error, or more gaps at the start than tolerated (the device is
+            // not delivering audio): a failure, never a gap to rescue.
             shared.hard_fault.store(true, Ordering::Release);
         }
         shared.failed.store(true, Ordering::Release);
@@ -898,6 +906,14 @@ mod tests {
         assert_eq!(shared.fault_callback.load(Ordering::Acquire), 0);
         assert_eq!(shared.fault_frames.load(Ordering::Acquire), 0);
         assert_eq!(shared.xruns.load(Ordering::Acquire), MAX_STARTUP_XRUNS + 1);
+        // A start-up failure, not a gap in the middle: nothing to rescue, and only the
+        // tolerated ones count as start-up warnings.
+        assert!(!shared.mid_xrun.load(Ordering::Acquire));
+        assert!(!gap_only(&shared));
+        assert_eq!(
+            shared.startup_xruns.load(Ordering::Acquire),
+            MAX_STARTUP_XRUNS
+        );
     }
 
     #[test]
@@ -935,6 +951,13 @@ mod tests {
         assert_eq!(shared.fault_callback.load(Ordering::Acquire), 2);
         assert_eq!(shared.fault_frames.load(Ordering::Acquire), 3);
         assert_eq!(shared.xruns.load(Ordering::Acquire), 2);
+        // Audio after the gap is not joined on: the kept audio ends where it happened.
+        assert_eq!(shared.frame_count.load(Ordering::Acquire), 3);
+        match &*shared.samples.lock().unwrap() {
+            RawSamples::F32(samples) => assert_eq!(samples.as_slice(), &[0.1, 0.2, 0.3]),
+            _ => panic!("f32 samples expected"),
+        }
+        assert!(gap_only(&shared));
     }
 
     #[test]

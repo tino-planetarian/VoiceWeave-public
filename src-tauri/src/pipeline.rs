@@ -162,8 +162,10 @@ impl PipelineSender {
         }
         let generation = self.cancellation.load(Ordering::Acquire);
         let target = input::capture_target();
-        if phase == IDLE {
-            // A new session: typing is allowed again.
+        if matches!(phase, IDLE | UNAVAILABLE) {
+            // A new session, or a re-paste of the last result: typing is allowed again.
+            // Re-paste after a recording that ended copy-only (a lock, a gap) and then
+            // failed must not stay copy-only (review 2026-12, G-04).
             COPY_ONLY.store(false, Ordering::Release);
             STOP_NOTE.store(STOP_NONE, Ordering::Release);
         }
@@ -196,24 +198,43 @@ impl PipelineSender {
     /// For the lock screen and wake-up: stop a recording and keep its words, but only on the
     /// clipboard (see COPY_ONLY); a recognition in progress ends the same way. Nothing
     /// happens when the app is idle. `message` is shown to the user.
-    pub fn keep_after_lock(&self, app: &AppHandle, message: &'static str) -> bool {
+    pub fn keep_after_lock(&self, app: &AppHandle, resumed: bool) -> bool {
         let phase = self.gate.load(Ordering::Acquire);
-        if matches!(phase, IDLE | UNAVAILABLE | LOADING | DELIVERING) {
+        if phase == DELIVERING {
+            // The text may be about to be typed: the cancellation checked right before the
+            // keys are sent stops it, and the result stays on the clipboard (review 2026-12,
+            // N-03). Keys already sent cannot be taken back.
+            COPY_ONLY.store(true, Ordering::Release);
+            self.cancellation.fetch_add(1, Ordering::AcqRel);
+            return true;
+        }
+        if matches!(phase, IDLE | UNAVAILABLE | LOADING) {
             return false;
         }
         // The result of this session is only copied, never typed: whoever unlocks the PC
         // later is not typing into whatever window comes back.
         COPY_ONLY.store(true, Ordering::Release);
+        // Said with the outcome: a notice now is not shown while the indicator is up
+        // (review 2026-12, G-04).
+        STOP_NOTE.store(
+            if resumed { STOP_RESUMED } else { STOP_LOCKED },
+            Ordering::Release,
+        );
         if matches!(phase, STARTING | RECORDING) {
-            // Either key stops a recording; what was said so far is recognized and copied.
-            let generation = self.cancellation.load(Ordering::Acquire);
-            let stop =
-                PipelineCommand::Hotkey(HotkeyEvent::Record, None, generation, Instant::now());
-            if self.sender.try_send(stop).is_ok() {
-                crate::overlay::transcribing(app);
-            }
+            // Stopped by the pipeline itself at its next tick, not through the command
+            // queue, which can be full (review 2026-12, G-04/N-03). What was said so far
+            // is recognized and copied.
+            LOCK_STOP.store(true, Ordering::Release);
+            crate::overlay::transcribing(app);
         }
-        notice(app, message);
+        notice(
+            app,
+            if resumed {
+                "スリープから復帰したため、録音を止めました。入力はせず、結果はクリップボードにコピーします"
+            } else {
+                "画面がロックされたため、録音を止めました。入力はせず、結果はクリップボードにコピーします"
+            },
+        );
         true
     }
 
@@ -639,7 +660,19 @@ struct ComposeSession {
 struct LastCompose {
     text: String,
     reference: String,
+    /// The service it was written with ("local", "openai", ...).
+    provider: String,
     at: Instant,
+}
+
+impl LastCompose {
+    /// Offered for revision only within `REVISE_WITHIN` and with the same service: a text
+    /// written by the local AI (which never leaves the PC) is never sent to an outside
+    /// service after the setting changed, nor one service's text to another
+    /// (review 2026-12, G-06).
+    fn revisable_with(&self, provider: &str, now: Instant) -> bool {
+        self.provider == provider && now.duration_since(self.at) < REVISE_WITHIN
+    }
 }
 
 static LAST_COMPOSE: Mutex<Option<LastCompose>> = Mutex::new(None);
@@ -650,10 +683,10 @@ const REVISE_WITHIN: Duration = Duration::from_secs(600);
 /// A new compose recording: a freshly copied text means a new task (no previous text);
 /// otherwise the text composed within `REVISE_WITHIN` is offered for revision, with the
 /// reference it was written from.
-fn start_compose(copied: Option<String>) -> ComposeSession {
+fn start_compose(copied: Option<String>, provider: &str) -> ComposeSession {
     let last = LAST_COMPOSE.lock().ok().and_then(|last| {
         last.as_ref()
-            .filter(|last| last.at.elapsed() < REVISE_WITHIN)
+            .filter(|last| last.revisable_with(provider, Instant::now()))
             .map(|last| (last.text.clone(), last.reference.clone()))
     });
     compose_session_from(copied, last)
@@ -673,11 +706,12 @@ fn compose_session_from(copied: Option<String>, last: Option<(String, String)>) 
     }
 }
 
-fn remember_compose(text: &str, reference: &str) {
+fn remember_compose(text: &str, reference: &str, provider: &str) {
     if let Ok(mut last) = LAST_COMPOSE.lock() {
         *last = Some(LastCompose {
             text: text.to_owned(),
             reference: reference.to_owned(),
+            provider: provider.to_owned(),
             at: Instant::now(),
         });
     }
@@ -1188,6 +1222,61 @@ static STOP_NOTE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new
 const STOP_NONE: u8 = 0;
 const STOP_MAX_DURATION: u8 = 1;
 const STOP_GAP: u8 = 2;
+const STOP_LOCKED: u8 = 3;
+const STOP_RESUMED: u8 = 4;
+
+/// Set when a recognition on this PC was cancelled: the worker was cleared (an interrupted
+/// request is never reused), so the engine is prepared again at the next tick instead of
+/// staying unavailable until the user presses "prepare again".
+static REPREPARE_AFTER_CANCEL: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Set by `keep_after_lock`: the pipeline stops the recording in progress at its next tick.
+static LOCK_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The recording stopped without the user pressing anything, with audio to recognize.
+/// Esc cancels from the start of a recording until the text is ready: recording,
+/// recognition and the AI's draft, whether the recording was stopped by hand or by itself
+/// (decided 2026-12-08; before, only while recording, and recognition after a manual stop
+/// could be cancelled only from the tray). Not while the text is being entered, and not
+/// when idle: then Esc belongs to the other programs.
+fn escape_wanted(session: &SessionState) -> bool {
+    matches!(
+        session,
+        SessionState::StartingCapture(_)
+            | SessionState::Recording(_)
+            | SessionState::StoppingCapture(_)
+            | SessionState::Transcribing(_)
+    )
+}
+
+/// The recording was cancelled while recognition of a part was awaited: no rescue,
+/// preview or AI punctuation for it.
+fn stream_cancelled(session: &SessionState) -> bool {
+    matches!(
+        session,
+        SessionState::CancellingCapture(_) | SessionState::Idle
+    )
+}
+
+fn stopped_by_itself(reason: CaptureStopReason) -> bool {
+    matches!(
+        reason,
+        CaptureStopReason::MaxDuration | CaptureStopReason::Gap
+    )
+}
+
+/// A failed recording's error was a gap after the start-up window (0.1 s of audio).
+fn mid_recording_gap(
+    reason: CaptureStopReason,
+    diagnostics: &crate::recording::CaptureDiagnostics,
+) -> bool {
+    reason == CaptureStopReason::Gap
+        || (diagnostics.stream_error_kind == Some(BackendKind::Xrun)
+            && diagnostics
+                .fault_position
+                .is_some_and(|(_, audio_ms, _)| audio_ms >= 100))
+}
 
 /// The outcome message for a session whose recording stopped by itself, if any.
 fn stop_outcome_message(note: u8, outcome: &DeliveryOutcome) -> Option<&'static str> {
@@ -1202,6 +1291,12 @@ fn stop_outcome_message(note: u8, outcome: &DeliveryOutcome) -> Option<&'static 
         }
         (STOP_GAP, DeliveryOutcome::CopiedOnly(reason)) if *reason != CopiedReason::Cancelled => Some(
             "録音中に音声が途切れたため、録音を止めました。途切れるまでの部分をクリップボードにコピーしました（入力はしていません）。確かめてからCtrl+Vで貼り付けてください",
+        ),
+        (STOP_LOCKED, DeliveryOutcome::CopiedOnly(reason)) if *reason != CopiedReason::Cancelled => Some(
+            "画面がロックされたため、録音を止めました。結果はクリップボードにコピーしました（入力はしていません）。確かめてからCtrl+Vで貼り付けてください",
+        ),
+        (STOP_RESUMED, DeliveryOutcome::CopiedOnly(reason)) if *reason != CopiedReason::Cancelled => Some(
+            "スリープから復帰したため、録音を止めました。結果はクリップボードにコピーしました（入力はしていません）。確かめてからCtrl+Vで貼り付けてください",
         ),
         _ => None,
     }
@@ -1232,8 +1327,13 @@ async fn deliver(
         Ok(DeliveryOutcome::Cancelled) => {
             outcome_notice(app, "入力を取り消しました。直前の結果は保持しています")
         }
-        Ok(DeliveryOutcome::SentUnverified) => match crate::memory_apps::advice_now() {
-            // Said once the indicator closes, at most every ten minutes.
+        // Said once the indicator closes, at most every ten minutes, and never in place of a
+        // warning this recording already gave (review 2026-12, G-10): then the ten minutes
+        // are not used up either.
+        Ok(DeliveryOutcome::SentUnverified) => match (!crate::overlay::outcome_given())
+            .then(crate::memory_apps::advice_now)
+            .flatten()
+        {
             Some(advice) => outcome_notice(app, advice),
             None => notice(app, "貼り付けを実行しました"),
         },
@@ -1533,11 +1633,16 @@ async fn on_capture_event(event: CaptureEvent, context: PipelineContext<'_>) -> 
                 update_gate(coordinator, gate);
                 return true;
             }
-            if reason == CaptureStopReason::MaxDuration && coordinator.capture_auto_stop(id) {
+            // A recording that stopped by itself (the limit, or a gap in the middle) moves
+            // on like a manual stop. Without this a gap left the session "recording": its
+            // audio was dropped and the next F8 was refused (review 2026-12, N-01/G-01).
+            if stopped_by_itself(reason) && coordinator.capture_auto_stop(id) {
                 overlay.transcribing();
             }
             if reason == CaptureStopReason::Fault || result.is_err() {
-                if diagnostics.stream_error_kind == Some(BackendKind::Xrun) {
+                // Counted as a gap in the middle only when it was one: not more gaps at
+                // the start than tolerated, which fail before any speech (N-11/G-03).
+                if mid_recording_gap(reason, &diagnostics) {
                     if let Some(metrics) = metrics.as_mut().filter(|metrics| metrics.id == id) {
                         metrics.report.audio_gap = Some(true);
                     }
@@ -1900,6 +2005,9 @@ async fn on_capture_event(event: CaptureEvent, context: PipelineContext<'_>) -> 
                         EngineState::Unavailable
                     };
                     let _ = worker.clear().await; // Never resend an interrupted request.
+                    if !cloud {
+                        REPREPARE_AFTER_CANCEL.store(true, Ordering::Release);
+                    }
                     overlay.hide();
                     update_gate(coordinator, gate);
                     notice(
@@ -1907,7 +2015,7 @@ async fn on_capture_event(event: CaptureEvent, context: PipelineContext<'_>) -> 
                         if cloud {
                             "認識を取り消しました"
                         } else {
-                            "認識を取り消しました。再利用するにはエンジンを再準備してください"
+                            "認識を取り消しました。認識エンジンを準備し直しています"
                         },
                     );
                     finish_metrics(app, metrics, id, Outcome::Cancelled);
@@ -1929,11 +2037,12 @@ async fn on_capture_event(event: CaptureEvent, context: PipelineContext<'_>) -> 
                         coordinator.request_cancel();
                         coordinator.engine = EngineState::Unavailable;
                         let _ = worker.clear().await;
+                        REPREPARE_AFTER_CANCEL.store(true, Ordering::Release);
                         overlay.hide();
                         update_gate(coordinator, gate);
                         notice(
                             app,
-                            "認識を取り消しました。再利用するにはエンジンを再準備してください",
+                            "認識を取り消しました。認識エンジンを準備し直しています",
                         );
                         finish_metrics(app, metrics, id, Outcome::Cancelled);
                         return true;
@@ -2055,6 +2164,7 @@ async fn on_capture_event(event: CaptureEvent, context: PipelineContext<'_>) -> 
                             let started = Instant::now();
                             let original = final_text.clone();
                             let local_polish = polish.provider == "local";
+                            let provider = polish.provider.clone();
                             let context = crate::polish::Context {
                                 profile: polish.profile.clone(),
                                 terms: crate::dictionary::terms(&dictionary),
@@ -2149,7 +2259,7 @@ async fn on_capture_event(event: CaptureEvent, context: PipelineContext<'_>) -> 
                                 Ok(text) => {
                                     // Kept for a spoken revision ("shorter") within minutes.
                                     if composing {
-                                        remember_compose(&text, &compose_reference);
+                                        remember_compose(&text, &compose_reference, &provider);
                                     }
                                     // A composed text is new writing, not a corrected transcript.
                                     if !composing {
@@ -2266,6 +2376,14 @@ async fn on_capture_event(event: CaptureEvent, context: PipelineContext<'_>) -> 
                         .filter(|text| !text.trim().is_empty());
                     let recovery = match salvaged {
                         Some(text) => {
+                            // Also kept as the last result: re-paste and "copy the last
+                            // result" bring it back if the clipboard is changed or busy
+                            // (review 2026-12, G-11).
+                            coordinator.last_result = Some(crate::coordinator::LastResult {
+                                session_id: id,
+                                raw: text.clone(),
+                                final_text: text.clone(),
+                            });
                             let cancellation = cancellation.clone();
                             let copied = tokio::task::spawn_blocking(move || {
                                 input::deliver_cancellable(
@@ -2544,6 +2662,11 @@ struct PipelineLifetime {
 impl Drop for PipelineLifetime {
     fn drop(&mut self) {
         self.gate.store(UNAVAILABLE, Ordering::Release);
+        // Esc is taken only while recording; a pipeline that ended early must give it
+        // back, or Esc stays away from every other program (review 2026-12, G-08).
+        if let Some(service) = self.app.try_state::<crate::hotkeys::HotkeyService>() {
+            service.set_escape(false);
+        }
         if let Ok(mut status) = self.status.lock() {
             status.phase = "unavailable".into();
             status.active_preset = None;
@@ -2644,7 +2767,7 @@ pub async fn run(
     // The local model being loaded for this recording. Recognition while speaking waits
     // for it: loading it next to the recognizer's work could run the GPU out of memory.
     let mut warming: Option<(std::thread::JoinHandle<()>, Instant)> = None;
-    // Whether Esc is currently taken as the cancel key (only while recording).
+    // Whether Esc is currently taken as the cancel key (see escape_wanted).
     let mut escape_armed = false;
     // The input window being read when a recording starts, and the words it gave.
     let mut screen_job: Option<std::thread::JoinHandle<crate::screen::ScreenRead>> = None;
@@ -2665,6 +2788,16 @@ pub async fn run(
                           && worker.backend_mut().english_dir.is_none()
                       {
                           notice(&app, "Parakeetで英語を使うには英語のモデルが必要です。設定の「基本」タブから導入してください");
+                          continue;
+                      }
+                      if event == HotkeyEvent::English
+                          && matches!(coordinator.session, SessionState::Idle)
+                          && !cloud_mode(&app)
+                          && needs_english_model(&worker)
+                          && worker.handle_mut().is_some_and(|handle| !handle.english_ready())
+                      {
+                          // Refused before recording: after it, the speech would be lost.
+                          notice(&app, "英語のモデルを準備できませんでした。日本語の録音は使えます。設定の「基本」タブで英語のモデルを入れ直すか、アプリを再起動してください");
                           continue;
                       }
                       if matches!(coordinator.session, SessionState::StartingCapture(_) | SessionState::Recording(_)) {
@@ -2699,7 +2832,7 @@ pub async fn run(
                                         .compose_clipboard
                                         .then(crate::input::copied_reference)
                                         .flatten();
-                                    let session = start_compose(copied);
+                                    let session = start_compose(copied, &polish.provider);
                                     notice(&app, if !session.previous.is_empty() {
                                         "作文モード：直前の文章を直すか、新しく作ります"
                                     } else if !session.reference.is_empty() {
@@ -2897,12 +3030,30 @@ pub async fn run(
                         let _ = app.emit("dictionary_candidates", ());
                     }
                 }
-                // Esc cancels a recording; outside a recording it belongs to other programs.
-                let recording = matches!(coordinator.session, SessionState::StartingCapture(_) | SessionState::Recording(_));
-                if recording != escape_armed {
+                // The PC was locked or woke from sleep: stop as if a key had been pressed,
+                // ahead of anything queued.
+                if LOCK_STOP.swap(false, Ordering::AcqRel)
+                    && matches!(coordinator.session, SessionState::StartingCapture(_) | SessionState::Recording(_))
+                {
+                    held.push_front(PipelineCommand::Hotkey(
+                        HotkeyEvent::Record,
+                        None,
+                        cancellation.load(Ordering::Acquire),
+                        Instant::now(),
+                    ));
+                }
+                // A cancelled recognition cleared the worker: prepare it again by itself.
+                if matches!(coordinator.session, SessionState::Idle)
+                    && REPREPARE_AFTER_CANCEL.swap(false, Ordering::AcqRel)
+                    && coordinator.engine == EngineState::Unavailable
+                {
+                    held.push_back(PipelineCommand::RetryEngine);
+                }
+                let wanted = escape_wanted(&coordinator.session);
+                if wanted != escape_armed {
                     if let Some(service) = app.try_state::<crate::hotkeys::HotkeyService>() {
-                        service.set_escape(recording);
-                        escape_armed = recording;
+                        service.set_escape(wanted);
+                        escape_armed = wanted;
                     }
                 }
                 loop {
@@ -2990,6 +3141,10 @@ pub async fn run(
                                         return;
                                     }
                                     let recognized = match step {
+                                        // Cancelled during the wait: nothing of it is used
+                                        // (review 2026-12, G-07). After a stop the parts are
+                                        // still used, so they go on.
+                                        _ if stream_cancelled(&coordinator.session) => None,
                                         Ok(step) if step.reject.is_none() => {
                                             if step.cut.is_some() && step.topic_pass {
                                                 state.topic_passes += 1;
@@ -3030,7 +3185,7 @@ pub async fn run(
                                             None
                                         }
                                     };
-                                    if let Some((cut, text)) = recognized {
+                                    if let Some((cut, text)) = recognized.filter(|_| !stream_cancelled(&coordinator.session)) {
                                         state.commit(cut, text);
                                         committed = true;
                                         if live_preview_enabled(&app) {
@@ -3115,6 +3270,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_gap_and_the_limit_stop_a_recording_by_itself_but_a_fault_does_not() {
+        assert!(stopped_by_itself(CaptureStopReason::Gap));
+        assert!(stopped_by_itself(CaptureStopReason::MaxDuration));
+        assert!(!stopped_by_itself(CaptureStopReason::User));
+        assert!(!stopped_by_itself(CaptureStopReason::Fault));
+    }
+
+    #[test]
+    fn only_a_gap_after_the_start_counts_as_one_in_the_middle() {
+        let diagnostics =
+            |kind: Option<BackendKind>, at_ms: Option<u64>| crate::recording::CaptureDiagnostics {
+                callbacks: 0,
+                frames: 0,
+                startup_xruns: 0,
+                stream_error: None,
+                stream_error_kind: kind,
+                fault_position: at_ms.map(|ms| (0, ms, 1)),
+                timings: crate::audio::CaptureStopTimings {
+                    began: std::time::Instant::now(),
+                    stream_stop_ms: 0,
+                    conversion_ms: 0,
+                },
+            };
+        // Too many gaps at the start, before any audio: a start-up failure.
+        let start = diagnostics(Some(BackendKind::Xrun), Some(0));
+        assert!(!mid_recording_gap(CaptureStopReason::Fault, &start));
+        // A gap 12 s in that also lost samples: still a gap in the middle.
+        let middle = diagnostics(Some(BackendKind::Xrun), Some(12_000));
+        assert!(mid_recording_gap(CaptureStopReason::Fault, &middle));
+        // Another kind of error is not a gap.
+        let unplugged = diagnostics(Some(BackendKind::DeviceNotAvailable), Some(12_000));
+        assert!(!mid_recording_gap(CaptureStopReason::Fault, &unplugged));
+        // A gap stop whose audio was too short to recognize.
+        assert!(mid_recording_gap(
+            CaptureStopReason::Gap,
+            &diagnostics(Some(BackendKind::Xrun), Some(200))
+        ));
+    }
+
+    #[test]
     fn a_recording_that_stopped_by_itself_says_why_with_its_outcome() {
         let sent = DeliveryOutcome::SentUnverified;
         let copied = DeliveryOutcome::CopiedOnly(CopiedReason::NoTarget);
@@ -3132,6 +3327,13 @@ mod tests {
         assert_eq!(stop_outcome_message(STOP_GAP, &sent), None);
         assert_eq!(stop_outcome_message(STOP_MAX_DURATION, &cancelled), None);
         assert_eq!(stop_outcome_message(STOP_NONE, &sent), None);
+        // A lock or a wake-up is said with the outcome, as the notice at the stop is not
+        // shown while the indicator is up.
+        assert!(stop_outcome_message(STOP_LOCKED, &copied)
+            .is_some_and(|message| message.starts_with("画面がロックされた")));
+        assert!(stop_outcome_message(STOP_RESUMED, &copied)
+            .is_some_and(|message| message.starts_with("スリープから復帰")));
+        assert_eq!(stop_outcome_message(STOP_LOCKED, &cancelled), None);
     }
 
     #[test]
@@ -3152,6 +3354,22 @@ mod tests {
             }
         );
         assert_eq!(compose_session_from(None, None), ComposeSession::default());
+    }
+
+    #[test]
+    fn a_composed_text_is_revised_only_with_the_same_service_within_ten_minutes() {
+        let at = Instant::now();
+        let last = LastCompose {
+            text: "前の文".into(),
+            reference: "元のメール".into(),
+            provider: "local".into(),
+            at,
+        };
+        assert!(last.revisable_with("local", at + Duration::from_secs(60)));
+        // Written on this PC: never sent out after switching to an outside service.
+        assert!(!last.revisable_with("openai", at + Duration::from_secs(60)));
+        assert!(!last.revisable_with("anthropic", at));
+        assert!(!last.revisable_with("local", at + REVISE_WITHIN));
     }
 
     mod drafts {
@@ -3286,6 +3504,36 @@ mod tests {
 
     fn hotkey(event: HotkeyEvent) -> PipelineCommand {
         PipelineCommand::Hotkey(event, None, 0, Instant::now())
+    }
+
+    #[test]
+    fn esc_is_taken_from_the_start_until_the_text_is_entered() {
+        let mut coordinator = Coordinator {
+            engine: EngineState::Ready,
+            ..Coordinator::default()
+        };
+        assert!(!escape_wanted(&coordinator.session));
+        let Action::StartCapture(id) = coordinator.on_f8(None) else {
+            panic!("no recording")
+        };
+        assert!(escape_wanted(&coordinator.session));
+        coordinator.capture_started(id);
+        assert!(escape_wanted(&coordinator.session));
+        assert!(matches!(coordinator.on_f8(None), Action::StopCapture(_)));
+        assert!(escape_wanted(&coordinator.session));
+        assert!(coordinator.capture_stopped(id, true));
+        // Recognition and the AI's draft, after a manual stop too.
+        assert!(matches!(coordinator.session, SessionState::Transcribing(_)));
+        assert!(escape_wanted(&coordinator.session));
+        let generation = match &coordinator.session {
+            SessionState::Transcribing(session) => session.worker_generation,
+            _ => unreachable!(),
+        };
+        let action = coordinator.recognized(id, generation, "a".into(), "a".into());
+        assert_eq!(action, Action::Deliver(id));
+        assert!(!escape_wanted(&coordinator.session));
+        coordinator.delivery_done(id);
+        assert!(!escape_wanted(&coordinator.session));
     }
 
     #[test]

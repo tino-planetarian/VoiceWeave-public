@@ -14,7 +14,7 @@ pub mod hotkeys;
 pub mod input;
 pub mod install;
 pub mod job;
-#[cfg(feature = "experimental-audio")]
+// Not tied to audio capture: built with or without the audio feature (review G-02).
 mod memory_apps;
 pub mod memory_gate;
 mod memory_prompt;
@@ -171,8 +171,7 @@ fn save_api_key(provider: String, key: String) -> Result<(), String> {
 #[tauri::command]
 fn delete_api_key(provider: String) -> Result<(), String> {
     let provider = cloud::Provider::parse(&provider).ok_or("不明なサービスです")?;
-    cloud::delete_key(provider);
-    Ok(())
+    cloud::delete_key(provider)
 }
 
 /// Whether this PC has an NVIDIA GPU (nvidia-smi answers). Without one, a local model

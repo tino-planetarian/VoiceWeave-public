@@ -68,6 +68,14 @@ static EPOCH: AtomicU64 = AtomicU64::new(0);
 /// wins). Without it, "no text found" and the like were never seen: the indicator just
 /// disappeared (2026-10-17).
 static OUTCOME: Mutex<Option<String>> = Mutex::new(None);
+/// Set when the recording on screen has had an outcome (a warning, a fallback, a failure),
+/// so a general hint does not replace it (review 2026-12, G-10). Cleared by the next one.
+static OUTCOME_GIVEN: AtomicBool = AtomicBool::new(false);
+
+/// Whether the current recording already has an outcome to show (pending or shown).
+pub fn outcome_given() -> bool {
+    OUTCOME_GIVEN.load(Ordering::Acquire)
+}
 
 /// Show a short status message (non-activating, click-through) for a few seconds,
 /// so the user sees it without opening the settings window. Skipped while recording.
@@ -78,6 +86,7 @@ pub fn flash(app: &AppHandle, message: &str) {
 /// Like `flash`, but while the indicator is shown, keep the message and show it when the
 /// indicator closes: for a recording's outcome, which must not be lost.
 pub fn flash_outcome(app: &AppHandle, message: &str) {
+    OUTCOME_GIVEN.store(true, Ordering::Release);
     if BUSY.load(Ordering::Acquire) {
         *OUTCOME.lock().expect("overlay outcome lock") = Some(message.to_owned());
         // The indicator may have closed in between; then show it now.
@@ -181,6 +190,9 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .resizable(false)
         .decorations(false)
         .transparent(true)
+        // No window shadow: on Windows it draws a thin light border and rounded frame
+        // around the whole transparent window, visible as a white edge (2026-12-08).
+        .shadow(false)
         .always_on_top(true)
         .skip_taskbar(true)
         .focused(false)
@@ -220,6 +232,7 @@ impl RecordingOverlay {
         EPOCH.fetch_add(1, Ordering::AcqRel);
         // An earlier recording's outcome is not shown after this one.
         OUTCOME.lock().expect("overlay outcome lock").take();
+        OUTCOME_GIVEN.store(false, Ordering::Release);
         // A notice may have widened the window; recording uses the compact size.
         if preview {
             window.set_size(LogicalSize::new(PREVIEW_WIDTH, PREVIEW_HEIGHT))?;

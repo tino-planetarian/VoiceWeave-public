@@ -10,7 +10,6 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::Notify;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Which {
@@ -38,7 +37,10 @@ impl Which {
 #[derive(Default)]
 pub struct InstallSlot {
     installing: AtomicBool,
-    cancel: Notify,
+    /// Asked to stop the installation in progress. Cleared when the next one starts, so a
+    /// request that came after an installation ended cannot cancel the next one (review
+    /// 2026-12, G-15: a Notify kept that request as a permit).
+    cancel_requested: AtomicBool,
 }
 
 impl InstallSlot {
@@ -102,7 +104,11 @@ pub fn parse_event(line: &str) -> Option<InstallEvent> {
 }
 
 pub fn cancel(app: &AppHandle, which: Which) {
-    app.state::<Installers>().slot(which).cancel.notify_one();
+    let installers = app.state::<Installers>();
+    let slot = installers.slot(which);
+    if slot.installing() {
+        slot.cancel_requested.store(true, Ordering::Release);
+    }
 }
 
 /// Start an installer in the background with tool-specific arguments. Returns at once;
@@ -130,6 +136,10 @@ pub fn start(
     {
         return Err("すでに導入中です".into());
     }
+    installers
+        .slot(which)
+        .cancel_requested
+        .store(false, Ordering::Release);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let outcome = run(&app, which, arguments).await;
@@ -193,6 +203,8 @@ async fn run(app: &AppHandle, which: Which, arguments: Vec<OsString>) -> &'stati
     let installers = app.state::<Installers>();
     let slot = installers.slot(which);
     let mut cancel_sent = false;
+    // A cancel request is looked for a few times a second: an installation takes minutes.
+    let mut check = tokio::time::interval(Duration::from_millis(200));
     loop {
         tokio::select! {
             line = lines.next_line() => {
@@ -205,7 +217,10 @@ async fn run(app: &AppHandle, which: Which, arguments: Vec<OsString>) -> &'stati
                     }
                 }
             }
-            _ = slot.cancel.notified(), if !cancel_sent => {
+            _ = check.tick(), if !cancel_sent => {
+                if !slot.cancel_requested.load(Ordering::Acquire) {
+                    continue;
+                }
                 cancel_sent = true;
                 let _ = stdin.write_all(b"cancel\n").await;
                 let _ = stdin.flush().await;

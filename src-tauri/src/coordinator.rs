@@ -316,6 +316,53 @@ mod tests {
     }
 
     #[test]
+    fn a_recording_that_stops_by_itself_goes_on_to_recognition_and_the_next_one() {
+        // Review 2026-12 (N-01/G-01): a stop at a gap reached capture_stopped while the
+        // session was still Recording, which refused it and left the session stuck.
+        let mut coordinator = Coordinator {
+            engine: EngineState::Ready,
+            ..Default::default()
+        };
+        let Action::StartCapture(id) = coordinator.on_f8(None) else {
+            panic!("expected start")
+        };
+        coordinator.capture_started(id);
+        // Without the automatic stop, the stop of the capture is refused.
+        assert!(!coordinator.capture_stopped(id, true));
+        assert!(matches!(coordinator.session, SessionState::Recording(_)));
+        // With it (what the pipeline does for a gap or the limit), recognition follows.
+        assert!(coordinator.capture_auto_stop(id));
+        assert!(coordinator.capture_stopped(id, true));
+        let generation = coordinator.worker_generation;
+        assert_eq!(
+            coordinator.recognized(id, generation, "raw".into(), "final".into()),
+            Action::Deliver(id)
+        );
+        coordinator.delivery_done(id);
+        let Action::StartCapture(next) = coordinator.on_f8(None) else {
+            panic!("expected the next recording to start")
+        };
+        assert_ne!(next, id);
+    }
+
+    #[test]
+    fn a_manual_stop_racing_an_automatic_one_stops_once() {
+        let mut coordinator = Coordinator {
+            engine: EngineState::Ready,
+            ..Default::default()
+        };
+        let Action::StartCapture(id) = coordinator.on_f8(None) else {
+            panic!("expected start")
+        };
+        coordinator.capture_started(id);
+        // F8 first: the session is already stopping, the automatic stop changes nothing.
+        assert_eq!(coordinator.on_f8(None), Action::StopCapture(id));
+        assert!(!coordinator.capture_auto_stop(id));
+        assert!(coordinator.capture_stopped(id, true));
+        assert!(matches!(coordinator.session, SessionState::Transcribing(_)));
+    }
+
+    #[test]
     fn start_failure_returns_to_idle_without_erasing_last_result() {
         let mut coordinator = Coordinator {
             engine: EngineState::Ready,

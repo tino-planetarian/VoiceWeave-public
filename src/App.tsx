@@ -6,6 +6,7 @@ import { listen } from "@tauri-apps/api/event";
 import "./App.css";
 import appIcon from "./assets/voiceweave-icon.png";
 import { DiagnosticsPanel, newerDiagnostics, type DiagnosticsSnapshot } from "./DiagnosticsPanel";
+import { mergeSettings, sameValue } from "./settingsMerge";
 import { GpuPanel, type CudaOutcome, type CudaProgress, type CudaStatus } from "./GpuPanel";
 import { ModelPanel, type ModelAvailability } from "./ModelPanel";
 import { MicrophoneSelect, type InputDevice, type Microphone } from "./MicrophoneSelect";
@@ -76,6 +77,9 @@ function App() {
   const [captureEnabled, setCaptureEnabled] = useState(false);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [saved, setSaved] = useState<Settings | null>(null);
+  // The latest of both, for event handlers registered once.
+  const editing = useRef<{ settings: Settings | null; saved: Settings | null }>({ settings: null, saved: null });
+  editing.current = { settings, saved };
   const savedShortcuts = saved?.shortcuts ?? null;
   const unsaved = settings !== null && saved !== null && JSON.stringify(settings) !== JSON.stringify(saved);
   const [tab, setTab] = useState<Tab>("basic");
@@ -174,6 +178,34 @@ function App() {
     }
   }
 
+  /// Take settings saved elsewhere without dropping the edits on screen: settings changed
+  /// only elsewhere come in, the screen's edits stay (review 2026-12, N-04/G-14).
+  function bringIn(latest: Settings): { edited: boolean; conflicts: number } {
+    const { settings: mine, saved: base } = editing.current;
+    setSaved(latest);
+    if (!mine || !base || sameValue({ ...mine, revision: 0 }, { ...base, revision: 0 })) {
+      setSettings(latest);
+      return { edited: false, conflicts: 0 };
+    }
+    const merged = mergeSettings(base, mine, latest);
+    setSettings(merged.value);
+    return { edited: true, conflicts: merged.conflicts.length };
+  }
+
+  async function reloadSettings() {
+    try {
+      const response = await invoke<SettingsResponse>("get_settings");
+      const { edited, conflicts } = bringIn(response.settings);
+      if (edited) {
+        setNotice(conflicts
+          ? `別の操作で設定が変わりました。編集中の内容は残しています（同じ項目を変えていた ${conflicts} 件は画面の値のまま。保存すると画面の値になります）`
+          : "別の操作で設定が変わりました。その変更を取り込み、編集中の内容も残しています");
+      }
+    } catch (error) {
+      setNotice(`設定を読み込めません: ${String(error)}`);
+    }
+  }
+
   async function saveSettings() {
     if (!settings) return;
     const previousPreset = saved?.recognition.preset;
@@ -195,14 +227,17 @@ function App() {
       setSaveResult(message);
     } catch (error) {
       setNotice(`設定を保存できません: ${String(error)}`);
-      setSaveResult(`保存できませんでした: ${String(error)}。編集中の内容は残してあります。もう一度「保存して適用」を押すと、その内容で保存します`);
       // Keep what the user was editing (a long dictionary is not worth losing to a refused
-      // save); only learn what is saved now, and its revision so the next save is accepted.
+      // save), and bring in what was saved elsewhere meanwhile, so saving again does not
+      // undo it (review 2026-12, N-04/G-14: only the revision was taken over before).
+      let conflicts = 0;
       try {
         const latest = await invoke<SettingsResponse>("get_settings");
-        setSaved(latest.settings);
-        setSettings((current) => (current ? { ...current, revision: latest.settings.revision } : current));
+        conflicts = bringIn(latest.settings).conflicts;
       } catch { /* the next save will report it */ }
+      setSaveResult(`保存できませんでした: ${String(error)}。編集中の内容は残してあります。${conflicts
+        ? `別の操作で同じ項目（${conflicts} 件）が変わっています。もう一度「保存して適用」を押すと、その項目も画面の値で保存します`
+        : "もう一度「保存して適用」を押すと、その内容で保存します"}`);
     } finally {
       setSettingsBusy(false);
     }
@@ -268,7 +303,7 @@ function App() {
       if (!active) { offCapture(); return; }
       unlisten.push(offCapture);
       // Settings changed outside this window (the memory question's answer).
-      const offReloaded = await listen("settings_reloaded", () => { if (active) void loadSettings(); });
+      const offReloaded = await listen("settings_reloaded", () => { if (active) void reloadSettings(); });
       if (!active) { offReloaded(); return; }
       unlisten.push(offReloaded);
       const offEngine = await listen<EngineStatus>("engine_status", (event) => {
@@ -453,7 +488,7 @@ function App() {
               <p className="detail">いま登録中の {savedShortcuts?.english ?? "Shift+F8"}: {saved?.shortcuts.english_enabled ? hotkeyLabel(hotkeys?.english ?? false, "登録済み", "登録済み", "登録済み（録音は準備中）") : "保存すると登録します"}</p>
             </div>}
             {englishClash && <p className="field-error" role="alert">英語のショートカットは、ほかのショートカットと別のキーにしてください。</p>}
-            <p className="detail">欄をクリックして、使いたいキーを押すと設定できます（例: Ctrl+5）。英字・数字・Spaceには Ctrl・Alt・Win を組み合わせます。ほかのアプリが使っていて登録できないときは以前のまま残します。録音中に Esc を押すと、録音を取り消して何も入力しません（認識中の取り消しはトレイのメニューから）。</p>
+            <p className="detail">欄をクリックして、使いたいキーを押すと設定できます（例: Ctrl+5）。英字・数字・Spaceには Ctrl・Alt・Win を組み合わせます。ほかのアプリが使っていて登録できないときは以前のまま残します。録音中・認識中・整形中に Esc を押すと、取り消して何も入力しません。</p>
             <button type="button" disabled={settingsBusy}
               onClick={() => setSettings({ ...settings, shortcuts: { ...settings.shortcuts, record: "F8", repaste: "Ctrl+Alt+V" } })}>
               既定（F8・Ctrl+Alt+V）に戻す

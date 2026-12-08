@@ -116,7 +116,8 @@ export function RecognitionMode({ value, disabled, onSwitch, groq }: {
         <button type="button" disabled={!key.trim()} onClick={() => void saveKey()}>保存</button>
         {hasKey && <button type="button" onClick={() => void check()}>接続を確認</button>}
         {hasKey && <button type="button" onClick={() => {
-          void groq.deleteKey().then(refreshKey).then(() => setKeyMessage("削除しました"));
+          void groq.deleteKey().then(() => setKeyMessage("削除しました"), (error) => setKeyMessage(String(error)))
+            .finally(refreshKey);
         }}>削除</button>}
       </div>
       {keyMessage && <p className="detail" role="status">{keyMessage}</p>}

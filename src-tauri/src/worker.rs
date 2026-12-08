@@ -248,6 +248,10 @@ pub struct Worker {
     /// The field glossary by topic (one list per line), sent with each recognition so the
     /// worker can recognize a part again with its topic's terms (worker `topics.py`).
     topics: Vec<Vec<String>>,
+    /// The English recognizer (Parakeet English) was loaded in this process. Its failure
+    /// does not stop the main one, so it is kept here to refuse Shift+F8 before
+    /// recording instead of losing the speech afterwards (review 2026-12, G-05/N-13).
+    english_ready: bool,
 }
 
 impl Worker {
@@ -328,6 +332,7 @@ impl Worker {
                 generation,
                 device: "cpu",
                 topics: Vec::new(),
+                english_ready: false,
             },
             version,
         ))
@@ -499,7 +504,12 @@ impl Worker {
         if response.get("kind").and_then(Value::as_str) != Some("ready") {
             return Err(WorkerError::Protocol);
         }
+        self.english_ready = true;
         Ok(())
+    }
+
+    pub fn english_ready(&self) -> bool {
+        self.english_ready
     }
 
     pub async fn transcribe(

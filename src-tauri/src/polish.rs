@@ -244,7 +244,25 @@ fn dechunk(mut body: &[u8]) -> Result<Vec<u8>, PolishError> {
 }
 
 fn model_options() -> serde_json::Value {
-    serde_json::json!({"temperature": 0.2, "num_ctx": 2048, "num_thread": model_threads()})
+    serde_json::json!({"temperature": 0.2, "num_ctx": CONTEXT_TOKENS, "num_thread": model_threads()})
+}
+
+/// The local model's usual context. A larger one takes more memory and reloads the model,
+/// so it is used only for a request that would not fit.
+const CONTEXT_TOKENS: usize = 2048;
+const MAX_CONTEXT_TOKENS: usize = 8192;
+
+/// A context that holds the request and an answer of about the same length. Japanese runs
+/// at about one token per character or less, so characters are a safe estimate. A compose
+/// request with a long reference (up to 6,000 characters) did not fit in 2048 tokens: its
+/// start was dropped (review 2026-12, G-11).
+fn context_tokens(request_chars: usize) -> usize {
+    let wanted = request_chars * 2 + 512;
+    let mut tokens = CONTEXT_TOKENS;
+    while tokens < wanted && tokens < MAX_CONTEXT_TOKENS {
+        tokens *= 2;
+    }
+    tokens
 }
 
 /// CPU threads a local model may use: the physical cores minus two (logical processors
@@ -430,16 +448,20 @@ pub fn user_message(text: &str, context: &Context) -> String {
 }
 
 fn chat_body(model: &str, text: &str, context: &Context) -> String {
+    let system = system_prompt_for(context);
+    let user = user_message(text, context);
+    let mut options = model_options();
+    options["num_ctx"] = context_tokens(system.chars().count() + user.chars().count()).into();
     serde_json::json!({
         "model": model,
         "messages": [
-            {"role": "system", "content": system_prompt_for(context)},
-            {"role": "user", "content": user_message(text, context)},
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
         ],
         "stream": false,
         "think": false,
         "keep_alive": KEEP_ALIVE,
-        "options": model_options(),
+        "options": options,
     })
     .to_string()
 }
@@ -519,6 +541,11 @@ pub fn polish(
     )?;
     let value: serde_json::Value =
         serde_json::from_slice(&body).map_err(|_| PolishError::BadResponse)?;
+    // Cut off at the length limit: typed as it is, the draft would end mid-sentence
+    // (review 2026-12, G-11; the outside services were already checked).
+    if value["done_reason"] == "length" {
+        return Err(PolishError::BadResponse);
+    }
     let content = value["message"]["content"]
         .as_str()
         .ok_or(PolishError::BadResponse)?;
@@ -686,6 +713,15 @@ pub fn installed_models_within(
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn the_local_context_grows_only_for_a_long_request() {
+        assert_eq!(context_tokens(300), 2048);
+        assert_eq!(context_tokens(1_500), 4096);
+        // A compose request with a 6,000-character reference.
+        assert_eq!(context_tokens(7_000), 8192);
+        assert_eq!(context_tokens(50_000), 8192);
+    }
 
     #[test]
     fn only_loopback_endpoints_are_accepted() {
@@ -860,6 +896,36 @@ mod tests {
         let request = server.join().unwrap();
         assert!(request.starts_with("POST /api/chat HTTP/1.1"));
         assert!(request.contains("\"model\":\"test:1b\""));
+    }
+
+    #[test]
+    fn a_local_draft_cut_off_at_the_length_limit_is_refused() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 8192];
+            let _ = stream.read(&mut request).unwrap();
+            let body = r#"{"message":{"role":"assistant","content":"明日は四時から"},"done_reason":"length"}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK
+Content-Length: {}
+
+{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let draft = polish(
+            &format!("http://127.0.0.1:{port}"),
+            "test:1b",
+            "あしたはよじから",
+            &Context::default(),
+            Duration::from_secs(5),
+        );
+        server.join().unwrap();
+        assert_eq!(draft, Err(PolishError::BadResponse));
     }
 
     #[test]

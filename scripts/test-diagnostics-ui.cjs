@@ -93,7 +93,7 @@ test('recent errors, slow recordings and gap counts are listed and copied, numbe
   const snapshot = {
     revision: 3, latest: null, last_error: null, last_empty: null,
     recent_errors: [{ at: 1764900000, earlier_run: true, report: { attempt: 147, stage: 'capture_stop', code: 'audio_too_short', backend_kind: null, fault_position: { callback: 2, audio_ms: 20, xruns: 3 }, memory: { load_percent: 73, available_mb: 4100, commit_percent: 82 }, gpu: null } }],
-    recent_slow: [{ at: 1764900100, earlier_run: false, attempt: 149, model: 'standard', stop_to_complete_ms: 5767, audio_ms: 7870, worker_ms: 1585, path: 'short_fallback', fallback_reason: 'token_limit', memory: { load_percent: 87, available_mb: 2000, commit_percent: 96 }, gpu: { used_mb: 5300, total_mb: 6144, ollama: true, other_programs: 0 }, local_model: 'qwen2.5:7b' }],
+    recent_slow: [{ at: 1764900100, earlier_run: false, attempt: 149, model: 'standard', stop_to_complete_ms: 5767, audio_ms: 7870, worker_ms: 1585, path: 'short_fallback', fallback_reason: 'token_limit', memory: { load_percent: 87, available_mb: 2000, commit_percent: 96 }, gpu: { used_mb: 5300, total_mb: 6144, ollama: true, other_programs: 0 }, local_ai: true, polish_ms: 2100 }],
     gaps: { since: 1764800000, bands: [{ recordings: 10, start_gaps: 2, mid_gaps: 0 }, { recordings: 0, start_gaps: 0, mid_gaps: 0 }, { recordings: 4, start_gaps: 1, mid_gaps: 1 }] },
   };
   const html = render(snapshot);
@@ -107,4 +107,21 @@ test('recent errors, slow recordings and gap counts are listed and copied, numbe
   const text = component.diagnosticsText(snapshot);
   assert.match(text, /最近の遅かった回/);
   assert.match(text, /音切れの集計/);
+  assert.match(text, /整形 2\.100 秒 · PC内のAIを使う設定/);
+});
+
+test('a history that could not be read or saved is said on screen and in the copy', () => {
+  const snapshot = { revision: 30, latest: null, last_error: null, history_problem: 'not_saved' };
+  assert.match(render(snapshot), /診断履歴を保存できませんでした/);
+  assert.match(component.diagnosticsText(snapshot), /診断履歴を保存できませんでした/);
+  assert.match(render({ ...snapshot, history_problem: 'unreadable' }), /broken\.json/);
+  assert.doesNotMatch(render({ ...snapshot, history_problem: null }), /診断履歴を/);
+});
+
+test('a local model name from the settings is shown on screen but never copied', () => {
+  const named = { ...latest, local_model: 'my-private-model:7b' };
+  assert.match(render({ revision: 20, latest: named, last_error: null }), /my-private-model/);
+  const text = component.diagnosticsText({ revision: 21, latest: named, last_error: null });
+  assert.match(text, /PC内のAI: 使う設定/);
+  assert.doesNotMatch(text, /my-private-model/);
 });

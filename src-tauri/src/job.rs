@@ -70,6 +70,13 @@ pub fn contain_child(child: &tokio::process::Child) -> bool {
     }
 }
 
+/// The same for a child started with std::process (review 2026-12, G-15: the Ollama
+/// download and model pull were left running when the app ended).
+pub fn contain_std_child(child: &std::process::Child) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    app_job().is_some_and(|job| job.contain(child.as_raw_handle() as HANDLE))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

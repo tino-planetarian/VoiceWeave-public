@@ -89,7 +89,8 @@ function CloudService({ provider, value, disabled, cloud, saved, onSaved, onChan
           .catch((error) => setMessage(String(error)));
       }}>保存</button>
       {saved && <button type="button" disabled={disabled} onClick={() => {
-        cloud.deleteKey(provider).then(() => { setMessage("削除しました"); onSaved(); });
+        cloud.deleteKey(provider).then(() => setMessage("削除しました"), (error) => setMessage(String(error)))
+          .finally(onSaved);
       }}>削除</button>}
     </div>
     {message && <p className="detail" role="status">{message}</p>}

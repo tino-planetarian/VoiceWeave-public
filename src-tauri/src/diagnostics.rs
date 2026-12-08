@@ -411,6 +411,19 @@ pub struct DiagnosticsSnapshot {
     pub gaps: GapStats,
     /// Counts and duration statistics since start. No per-attempt records or text.
     pub summary: SessionSummary,
+    /// The history file could not be read or written (None: fine).
+    pub history_problem: Option<HistoryProblem>,
+}
+
+/// Why the kept history may not be complete (review 2026-12, N-09).
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryProblem {
+    /// The file was broken or from a newer version: it was set aside, and this run
+    /// started with an empty history.
+    Unreadable,
+    /// The latest records could not be written: they are lost at the next start.
+    NotSaved,
 }
 
 /// A recent error, kept across restarts. `at` is the wall-clock time (Unix seconds).
@@ -423,8 +436,8 @@ pub struct ErrorRecord {
     pub report: FailureReport,
 }
 
-/// A recording that took long from stop to text, kept across restarts. Times, fixed codes
-/// and the local model's name only.
+/// A recording that took long from stop to text, kept across restarts. Times and fixed
+/// codes only: no names from the settings (review 2026-12, N-10).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SlowRecord {
     pub at: u64,
@@ -439,7 +452,17 @@ pub struct SlowRecord {
     pub fallback_reason: Option<FallbackReason>,
     pub memory: Option<MemoryState>,
     pub gpu: Option<crate::gpu::GpuMemory>,
-    pub local_model: Option<String>,
+    /// The settings had this recording use a local model (Ollama); whether it ran is not
+    /// known here. Records saved before 0.3.17 kept the model's name, which is not read.
+    #[serde(default)]
+    pub local_ai: bool,
+    /// The parts of the wait besides recognition (review 2026-12, G-17).
+    #[serde(default)]
+    pub retry_ms: Option<u64>,
+    #[serde(default)]
+    pub polish_ms: Option<u64>,
+    #[serde(default)]
+    pub punctuation_ms: Option<u64>,
 }
 
 /// Recordings and the gaps in them, for one range of memory use at the start.
@@ -486,15 +509,69 @@ impl GapStats {
     }
 }
 
+/// The history file's format. Files without a version (0.3.16) read as version 0, which
+/// is the same format.
+const HISTORY_VERSION: u32 = 1;
+
 /// What the history file holds.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize)]
 struct History {
-    #[serde(default)]
+    schema_version: u32,
     errors: Vec<ErrorRecord>,
-    #[serde(default)]
     slow: Vec<SlowRecord>,
-    #[serde(default)]
     gaps: GapStats,
+}
+
+/// The file as read: each record on its own, so one a later version changed (a renamed
+/// code, say) is skipped instead of losing the whole history (review 2026-12, G-17).
+#[derive(Deserialize)]
+struct StoredHistory {
+    #[serde(default)]
+    schema_version: u32,
+    #[serde(default)]
+    errors: Vec<serde_json::Value>,
+    #[serde(default)]
+    slow: Vec<serde_json::Value>,
+    #[serde(default)]
+    gaps: Option<serde_json::Value>,
+}
+
+/// Read the history file. Ok(None): there is none yet. Err: it is there but cannot be used.
+fn read_history(path: &std::path::Path) -> Result<Option<History>, ()> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    let stored: StoredHistory = serde_json::from_slice(&bytes).map_err(|_| ())?;
+    if stored.schema_version > HISTORY_VERSION {
+        return Err(());
+    }
+    fn each<T: serde::de::DeserializeOwned>(values: Vec<serde_json::Value>) -> Vec<T> {
+        values
+            .into_iter()
+            .filter_map(|value| serde_json::from_value(value).ok())
+            .collect()
+    }
+    Ok(Some(History {
+        schema_version: HISTORY_VERSION,
+        errors: each(stored.errors),
+        slow: each(stored.slow),
+        gaps: stored
+            .gaps
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default(),
+    }))
+}
+
+/// Write through a temporary file, so a crash never leaves half a file.
+fn write_history(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let temporary = path.with_extension("tmp");
+    std::fs::write(&temporary, bytes)?;
+    std::fs::rename(&temporary, path)
 }
 
 /// How many recent errors and slow recordings are kept.
@@ -573,20 +650,31 @@ struct StoreState {
 }
 
 #[derive(Default)]
-pub struct DiagnosticsStore(Mutex<StoreState>);
+pub struct DiagnosticsStore {
+    state: Mutex<StoreState>,
+    /// Held while the file is written, outside the state lock, so a slow disk does not
+    /// hold up the settings window or the next recording; the revision last written
+    /// keeps an older save from replacing a newer one.
+    writer: Mutex<u64>,
+}
 
 impl DiagnosticsStore {
     /// A store whose recent errors, slow recordings and gap counts are read from and
-    /// written to `path`. A missing or unreadable file starts empty.
+    /// written to `path`. A missing file starts empty; an unusable one is set aside (as
+    /// `<name>.broken.json`, replacing an earlier one) and also starts empty, said on screen.
     pub fn with_history(path: std::path::PathBuf) -> Self {
-        let history: History = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+        let (history, problem) = match read_history(&path) {
+            Ok(history) => (history.unwrap_or_default(), None),
+            Err(()) => {
+                let _ = std::fs::rename(&path, path.with_extension("broken.json"));
+                (History::default(), Some(HistoryProblem::Unreadable))
+            }
+        };
         let mut state = StoreState {
             history_path: Some(path),
             ..StoreState::default()
         };
+        state.snapshot.history_problem = problem;
         let snapshot = &mut state.snapshot;
         snapshot.recent_errors = history.errors;
         snapshot.recent_slow = history.slow;
@@ -599,15 +687,49 @@ impl DiagnosticsStore {
         }
         snapshot.recent_errors.truncate(HISTORY_LIMIT);
         snapshot.recent_slow.truncate(HISTORY_LIMIT);
-        Self(Mutex::new(state))
+        Self {
+            state: Mutex::new(state),
+            writer: Mutex::new(0),
+        }
     }
 
     pub fn snapshot(&self) -> DiagnosticsSnapshot {
-        self.0.lock().expect("diagnostics lock").snapshot.clone()
+        self.state
+            .lock()
+            .expect("diagnostics lock")
+            .snapshot
+            .clone()
+    }
+
+    /// Write the history taken under the state lock, after it is released. Diagnostics
+    /// never stop a recording: a failure is only shown.
+    fn save(&self, pending: Option<(u64, std::path::PathBuf, Vec<u8>)>) -> DiagnosticsSnapshot {
+        let Some((revision, path, bytes)) = pending else {
+            return self.snapshot();
+        };
+        let written = {
+            let mut last = self
+                .writer
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if *last > revision {
+                return self.snapshot();
+            }
+            *last = revision;
+            write_history(&path, &bytes).is_ok()
+        };
+        let mut state = self.state.lock().expect("diagnostics lock");
+        let problem = &mut state.snapshot.history_problem;
+        if !written {
+            *problem = Some(HistoryProblem::NotSaved);
+        } else if *problem == Some(HistoryProblem::NotSaved) {
+            *problem = None;
+        }
+        state.snapshot.clone()
     }
 
     pub fn completed(&self, report: AttemptReport) -> DiagnosticsSnapshot {
-        let mut state = self.0.lock().expect("diagnostics lock");
+        let mut state = self.state.lock().expect("diagnostics lock");
         let delivered = matches!(
             report.outcome,
             Outcome::SentUnverified | Outcome::CopiedOnly
@@ -703,19 +825,23 @@ impl DiagnosticsStore {
                         fallback_reason: report.fallback_reason,
                         memory: report.memory_start,
                         gpu: report.gpu,
-                        local_model: report.local_model.clone(),
+                        local_ai: report.local_model.is_some(),
+                        retry_ms: report.timings.retry_ms,
+                        polish_ms: report.timings.polish_ms,
+                        punctuation_ms: report.timings.punctuation_ms,
                     },
                 );
             }
         }
         state.snapshot.latest = Some(report);
         state.snapshot.revision += 1;
-        state.save();
-        state.snapshot.clone()
+        let pending = state.pending_save();
+        drop(state);
+        self.save(pending)
     }
 
     pub fn failed(&self, report: FailureReport) -> DiagnosticsSnapshot {
-        let mut state = self.0.lock().expect("diagnostics lock");
+        let mut state = self.state.lock().expect("diagnostics lock");
         push_recent(
             &mut state.snapshot.recent_errors,
             ErrorRecord {
@@ -726,33 +852,24 @@ impl DiagnosticsStore {
         );
         state.snapshot.last_error = Some(report);
         state.snapshot.revision += 1;
-        state.save();
-        state.snapshot.clone()
+        let pending = state.pending_save();
+        drop(state);
+        self.save(pending)
     }
 }
 
 impl StoreState {
-    /// Writes the history file through a temporary file, so a crash never leaves half a
-    /// file. Best effort: diagnostics never stop a recording.
-    fn save(&self) {
-        let Some(path) = &self.history_path else {
-            return;
-        };
+    /// The history to write now: the revision, the file and its bytes.
+    fn pending_save(&self) -> Option<(u64, std::path::PathBuf, Vec<u8>)> {
+        let path = self.history_path.clone()?;
         let history = History {
+            schema_version: HISTORY_VERSION,
             errors: self.snapshot.recent_errors.clone(),
             slow: self.snapshot.recent_slow.clone(),
             gaps: self.snapshot.gaps,
         };
-        let Ok(bytes) = serde_json::to_vec_pretty(&history) else {
-            return;
-        };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let temporary = path.with_extension("tmp");
-        if std::fs::write(&temporary, bytes).is_ok() {
-            let _ = std::fs::rename(&temporary, path);
-        }
+        let bytes = serde_json::to_vec_pretty(&history).ok()?;
+        Some((self.snapshot.revision, path, bytes))
     }
 }
 
@@ -887,8 +1004,9 @@ mod tests {
         assert_eq!(state.latest.unwrap().attempt, 20);
         assert_eq!(state.revision, 21);
         let json = serde_json::to_value(store.snapshot()).unwrap();
-        // revision, latest, last_error, last_empty, recent_errors, recent_slow, gaps, summary
-        assert_eq!(json.as_object().unwrap().len(), 8);
+        // revision, latest, last_error, last_empty, recent_errors, recent_slow, gaps, summary,
+        // history_problem
+        assert_eq!(json.as_object().unwrap().len(), 9);
         assert!(state.last_empty.is_none());
         assert!(json.get("history").is_none());
         assert_eq!(state.summary.attempts, 20);
@@ -953,6 +1071,81 @@ mod tests {
         // The session's own counts and last error start afresh.
         assert!(restarted.last_error.is_none());
         assert_eq!(restarted.summary.attempts, 0);
+    }
+
+    fn a_failure(attempt: u64) -> FailureReport {
+        FailureReport {
+            attempt,
+            stage: FailureStage::CaptureStream,
+            code: FailureCode::AudioStream,
+            backend_kind: None,
+            fault_position: None,
+            memory: None,
+            gpu: None,
+        }
+    }
+
+    #[test]
+    fn a_broken_history_is_set_aside_and_said_and_a_changed_record_is_skipped() {
+        let folder = std::env::temp_dir().join(format!("vw-history-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("diagnostics-history.json");
+
+        std::fs::write(&path, b"{ not json").unwrap();
+        let store = DiagnosticsStore::with_history(path.clone());
+        assert_eq!(
+            store.snapshot().history_problem,
+            Some(HistoryProblem::Unreadable)
+        );
+        assert!(folder.join("diagnostics-history.broken.json").is_file());
+        // The next save writes a fresh file; the problem from the start stays shown.
+        let saved = store.failed(a_failure(1));
+        assert_eq!(saved.history_problem, Some(HistoryProblem::Unreadable));
+        assert_eq!(
+            DiagnosticsStore::with_history(path.clone())
+                .snapshot()
+                .history_problem,
+            None
+        );
+
+        // A file from a newer version is not read over.
+        std::fs::write(&path, br#"{"schema_version": 99, "errors": []}"#).unwrap();
+        let newer = DiagnosticsStore::with_history(path.clone()).snapshot();
+        assert_eq!(newer.history_problem, Some(HistoryProblem::Unreadable));
+
+        // One record a later version changed is skipped; the others are kept.
+        let good = serde_json::to_value(ErrorRecord {
+            at: 1,
+            earlier_run: false,
+            report: a_failure(5),
+        })
+        .unwrap();
+        let mut changed = good.clone();
+        changed["report"]["code"] = serde_json::json!("a_code_from_the_future");
+        let file = serde_json::json!({ "errors": [changed, good] });
+        std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+        let kept = DiagnosticsStore::with_history(path.clone()).snapshot();
+        assert_eq!(kept.history_problem, None);
+        assert_eq!(kept.recent_errors.len(), 1);
+        assert_eq!(kept.recent_errors[0].report.attempt, 5);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_history_that_cannot_be_written_is_said_until_a_save_succeeds() {
+        let folder = std::env::temp_dir().join(format!("vw-history-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        // A file where the history's folder should be: nothing can be written under it.
+        let blocker = folder.join("blocked");
+        std::fs::write(&blocker, b"").unwrap();
+        let store = DiagnosticsStore::with_history(blocker.join("diagnostics-history.json"));
+        assert_eq!(store.snapshot().history_problem, None);
+        let failed = store.failed(a_failure(1));
+        assert_eq!(failed.history_problem, Some(HistoryProblem::NotSaved));
+        assert_eq!(failed.recent_errors.len(), 1);
+        std::fs::remove_file(&blocker).unwrap();
+        assert_eq!(store.failed(a_failure(2)).history_problem, None);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]
