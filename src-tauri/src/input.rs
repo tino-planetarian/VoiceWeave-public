@@ -43,9 +43,19 @@ pub enum DeliveryOutcome {
     SendFailed(u32),
 }
 
-/// The clipboard's sequence number right after this app put its own text there (0: never).
-/// Compose mode reads the clipboard as reference text only when it changed since.
+/// The clipboard's sequence number right after this app put its own text there, or at
+/// start-up (0: unknown). Compose mode reads the clipboard as reference text only when it
+/// changed since.
 static OWN_CLIPBOARD: AtomicU32 = AtomicU32::new(0);
+
+/// At start-up: what is on the clipboard already (maybe this app's own text from its last
+/// run) is not taken as reference text; the user copies it again to use it (review
+/// 2026-12-09, C2-02).
+pub fn note_startup_clipboard() {
+    if let Some(sequence) = clipboard_win::raw::seq_num() {
+        OWN_CLIPBOARD.store(sequence.get(), Ordering::Release);
+    }
+}
 
 /// Longest reference text taken from the clipboard (characters).
 pub const REFERENCE_CHARS: usize = 6_000;

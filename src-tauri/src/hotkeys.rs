@@ -22,6 +22,14 @@ const WM_REBIND: u32 = WM_APP + 1;
 const WM_ESCAPE: u32 = WM_APP + 2;
 const VK_ESCAPE: u32 = 0x1B;
 
+/// Whether Windows gave Esc to this app, as last set by the hotkey thread (review
+/// 2026-12-09, C2-04: the pipeline assumed it had).
+static ESCAPE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(ESCAPE_RELEASED);
+pub const ESCAPE_RELEASED: u8 = 0;
+pub const ESCAPE_HELD: u8 = 1;
+/// Asked for, refused: another program holds Esc.
+pub const ESCAPE_REFUSED: u8 = 2;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HotkeyEvent {
     Record,
@@ -248,6 +256,14 @@ impl HotkeyService {
                             unregister(ESCAPE_ID);
                             escape = false;
                         }
+                        ESCAPE.store(
+                            match (wanted, escape) {
+                                (_, true) => ESCAPE_HELD,
+                                (true, false) => ESCAPE_REFUSED,
+                                (false, false) => ESCAPE_RELEASED,
+                            },
+                            std::sync::atomic::Ordering::Release,
+                        );
                     } else if msg.message == WM_REBIND {
                         while let Ok((wanted, reply)) = incoming.try_recv() {
                             let outcome = rebind(current, held, wanted);
@@ -269,6 +285,7 @@ impl HotkeyService {
                 if escape {
                     unregister(ESCAPE_ID);
                 }
+                ESCAPE.store(ESCAPE_RELEASED, std::sync::atomic::Ordering::Release);
             })
             .map_err(|_| "Could not start hotkey thread")?;
         let (thread_id, status) = receiver
@@ -284,8 +301,27 @@ impl HotkeyService {
     }
 
     /// Take Esc as the cancel key (while recording) or give it back to other programs.
-    pub fn set_escape(&self, active: bool) {
-        unsafe { PostThreadMessageW(self.thread_id, WM_ESCAPE, usize::from(active), 0) };
+    /// Asynchronous: `escape` tells the outcome once the hotkey thread has handled it.
+    /// Returns whether the request was posted.
+    pub fn set_escape(&self, active: bool) -> bool {
+        unsafe { PostThreadMessageW(self.thread_id, WM_ESCAPE, usize::from(active), 0) != 0 }
+    }
+
+    /// Whether Esc is held, released or was refused (ESCAPE_*).
+    pub fn escape(&self) -> u8 {
+        ESCAPE.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Give Esc back and wait (up to 200 ms) until it is: before text is entered, so the
+    /// key is not taken from the window being typed into (C2-04).
+    pub fn release_escape_now(&self) {
+        if self.escape() == ESCAPE_RELEASED || !self.set_escape(false) {
+            return;
+        }
+        let until = Instant::now() + Duration::from_millis(200);
+        while self.escape() != ESCAPE_RELEASED && Instant::now() < until {
+            thread::sleep(Duration::from_millis(2));
+        }
     }
 
     pub fn bound(&self) -> Bindings {

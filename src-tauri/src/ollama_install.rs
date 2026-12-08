@@ -26,6 +26,16 @@ const MIN_BYTES: u64 = 50 * 1024 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static INSTALLING: AtomicBool = AtomicBool::new(false);
+/// The downloaded installer is running (INSTALLING stays set until it closes).
+static INSTALLER_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// At start-up: an installer left by a run that ended while it was open (about 1 GB).
+/// Still open from that run, it is locked and stays.
+pub fn remove_leftover(app: &AppHandle) {
+    if let Ok(dir) = app.path().app_local_data_dir() {
+        let _ = std::fs::remove_file(dir.join("downloads").join(INSTALLER_NAME));
+    }
+}
 static CANCEL_INSTALL: AtomicBool = AtomicBool::new(false);
 static PULLING: AtomicBool = AtomicBool::new(false);
 static CANCEL_PULL: AtomicBool = AtomicBool::new(false);
@@ -195,7 +205,11 @@ fn install(app: &AppHandle) -> Result<(std::process::Child, PathBuf), &'static s
 /// Start the download, check and launch in the background (one at a time).
 pub fn start_install(app: &AppHandle) -> Result<(), &'static str> {
     if INSTALLING.swap(true, Ordering::AcqRel) {
-        return Err("すでにダウンロード中です");
+        return Err(if INSTALLER_OPEN.load(Ordering::Acquire) {
+            "Ollamaのインストーラーが開いています。インストーラーを閉じてから試してください"
+        } else {
+            "すでにダウンロード中です"
+        });
     }
     CANCEL_INSTALL.store(false, Ordering::Release);
     let app = app.clone();
@@ -214,12 +228,16 @@ pub fn start_install(app: &AppHandle) -> Result<(), &'static str> {
                 None
             }
         };
-        INSTALLING.store(false, Ordering::Release);
         // The installer (about 1 GB) is removed once it closes (review 2026-12, G-15).
+        // Until then no new download starts: it would write over the running file
+        // (review 2026-12-09, A2-05).
         if let Some((mut child, file)) = launched {
+            INSTALLER_OPEN.store(true, Ordering::Release);
             let _ = child.wait();
             let _ = std::fs::remove_file(&file);
+            INSTALLER_OPEN.store(false, Ordering::Release);
         }
+        INSTALLING.store(false, Ordering::Release);
     });
     Ok(())
 }

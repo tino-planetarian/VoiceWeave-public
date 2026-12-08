@@ -125,6 +125,12 @@ pub struct FailureReport {
     pub memory: Option<MemoryState>,
     /// The GPU's memory when recognition failed (recognition failures only).
     pub gpu: Option<crate::gpu::GpuMemory>,
+    /// Cloud mode: why the cloud failed and each request's steps, when this PC failed too
+    /// (from 0.3.20). Times and numbers only.
+    #[serde(default)]
+    pub cloud_fallback: Option<crate::cloud::CloudError>,
+    #[serde(default)]
+    pub cloud_attempts: Option<Vec<crate::cloud::CloudTrace>>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -312,6 +318,12 @@ pub struct AttemptReport {
     pub cloud_fallback: Option<crate::cloud::CloudError>,
     /// The Groq model that recognized the recording (cloud mode).
     pub cloud_model: Option<String>,
+    /// Each cloud recognition request's steps and times (cloud mode), also when this PC's
+    /// result was used: where a slow or failed request stopped.
+    pub cloud_attempts: Option<Vec<crate::cloud::CloudTrace>>,
+    /// Cloud mode: this PC recognized the recording alongside the cloud and its result
+    /// was used (true), or the cloud's was (false). None: this PC was not asked.
+    pub local_used: Option<bool>,
     /// The recording stopped at a gap in the audio (an Xrun after the start).
     pub audio_gap: Option<bool>,
     /// The recording failed for another reason than a gap in the middle (review 2026-12,
@@ -432,11 +444,26 @@ pub struct DiagnosticsSnapshot {
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum HistoryProblem {
-    /// The file was broken or from a newer version: it was set aside, and this run
-    /// started with an empty history.
+    /// The file was broken: it was set aside (`diagnostics-history.broken-<time>.json`),
+    /// and this run started with an empty history.
     Unreadable,
+    /// Broken, and it could not be set aside: left as it is, and nothing is written over
+    /// it in this run (review 2026-12-09, C2-07).
+    NotSetAside,
+    /// From a newer version of the app: left as it is, not written in this run.
+    Newer,
+    /// Could not be read now (in use, no permission): left as it is, not written in this
+    /// run.
+    Locked,
     /// The latest records could not be written: they are lost at the next start.
     NotSaved,
+}
+
+/// Why a history file was not read.
+enum ReadProblem {
+    Broken,
+    Newer,
+    Locked,
 }
 
 /// A recent error, kept across restarts. `at` is the wall-clock time (Unix seconds).
@@ -476,6 +503,15 @@ pub struct SlowRecord {
     pub polish_ms: Option<u64>,
     #[serde(default)]
     pub punctuation_ms: Option<u64>,
+    /// Cloud mode: why the cloud's text was not used, whether this PC's was, and each
+    /// request's steps (times and numbers only), so a slow cloud recording keeps where it
+    /// stopped after later recordings (from 0.3.20).
+    #[serde(default)]
+    pub cloud_fallback: Option<crate::cloud::CloudError>,
+    #[serde(default)]
+    pub local_used: Option<bool>,
+    #[serde(default)]
+    pub cloud_attempts: Option<Vec<crate::cloud::CloudTrace>>,
 }
 
 /// Recordings and the gaps in them, for one range of memory use at the start.
@@ -569,15 +605,15 @@ struct StoredHistory {
 }
 
 /// Read the history file. Ok(None): there is none yet. Err: it is there but cannot be used.
-fn read_history(path: &std::path::Path) -> Result<Option<History>, ()> {
+fn read_history(path: &std::path::Path) -> Result<Option<History>, ReadProblem> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(()),
+        Err(_) => return Err(ReadProblem::Locked),
     };
-    let stored: StoredHistory = serde_json::from_slice(&bytes).map_err(|_| ())?;
+    let stored: StoredHistory = serde_json::from_slice(&bytes).map_err(|_| ReadProblem::Broken)?;
     if stored.schema_version > HISTORY_VERSION {
-        return Err(());
+        return Err(ReadProblem::Newer);
     }
     fn each<T: serde::de::DeserializeOwned>(values: Vec<serde_json::Value>) -> Vec<T> {
         values
@@ -692,18 +728,31 @@ pub struct DiagnosticsStore {
 
 impl DiagnosticsStore {
     /// A store whose recent errors, slow recordings and gap counts are read from and
-    /// written to `path`. A missing file starts empty; an unusable one is set aside (as
-    /// `<name>.broken.json`, replacing an earlier one) and also starts empty, said on screen.
+    /// written to `path`. A missing file starts empty; a broken one is set aside (as
+    /// `<name>.broken-<time>.json`, never replacing an earlier one) and also starts empty,
+    /// said on screen. A file that is not set aside (newer, unreadable now, or the move
+    /// failed) is never written over in this run (review 2026-12-09, C2-07).
     pub fn with_history(path: std::path::PathBuf) -> Self {
         let (history, problem) = match read_history(&path) {
             Ok(history) => (history.unwrap_or_default(), None),
-            Err(()) => {
-                let _ = std::fs::rename(&path, path.with_extension("broken.json"));
-                (History::default(), Some(HistoryProblem::Unreadable))
+            Err(ReadProblem::Broken) => {
+                let aside = path.with_extension(format!("broken-{}.json", unix_now()));
+                let moved = !aside.exists() && std::fs::rename(&path, &aside).is_ok();
+                (
+                    History::default(),
+                    Some(if moved {
+                        HistoryProblem::Unreadable
+                    } else {
+                        HistoryProblem::NotSetAside
+                    }),
+                )
             }
+            Err(ReadProblem::Newer) => (History::default(), Some(HistoryProblem::Newer)),
+            Err(ReadProblem::Locked) => (History::default(), Some(HistoryProblem::Locked)),
         };
+        let writable = matches!(problem, None | Some(HistoryProblem::Unreadable));
         let mut state = StoreState {
-            history_path: Some(path),
+            history_path: writable.then_some(path),
             ..StoreState::default()
         };
         state.snapshot.history_problem = problem;
@@ -861,6 +910,9 @@ impl DiagnosticsStore {
                         retry_ms: report.timings.retry_ms,
                         polish_ms: report.timings.polish_ms,
                         punctuation_ms: report.timings.punctuation_ms,
+                        cloud_fallback: report.cloud_fallback,
+                        local_used: report.local_used,
+                        cloud_attempts: report.cloud_attempts.clone(),
                     },
                 );
             }
@@ -957,6 +1009,8 @@ impl SessionMetrics {
                 loudness: None,
                 cloud_fallback: None,
                 cloud_model: None,
+                cloud_attempts: None,
+                local_used: None,
                 audio_gap: None,
                 capture_fault: None,
             },
@@ -1017,6 +1071,8 @@ mod tests {
             fault_position: None,
             memory: MemoryState::now(),
             gpu: None,
+            cloud_fallback: None,
+            cloud_attempts: None,
         };
         let memory = failure.memory.expect("Windows reports the memory state");
         assert!(memory.load_percent <= 100 && memory.commit_percent <= 100);
@@ -1064,6 +1120,8 @@ mod tests {
                 fault_position: None,
                 memory: Some(memory),
                 gpu: None,
+                cloud_fallback: None,
+                cloud_attempts: None,
             });
         }
         let mut slow =
@@ -1074,6 +1132,15 @@ mod tests {
         slow.capture_callbacks = Some(500);
         slow.startup_xruns = Some(1);
         slow.audio_gap = Some(true);
+        // A cloud request that stalled: where it stopped is kept with the slow recording.
+        slow.cloud_fallback = Some(crate::cloud::CloudError::Timeout);
+        slow.local_used = Some(true);
+        let mut stalled = crate::cloud::CloudTrace::default();
+        stalled.model = "whisper-large-v3".into();
+        stalled.send_ms = Some(3_000);
+        stalled.stopped_in = Some(crate::cloud::Step::Send);
+        stalled.abandoned = true;
+        slow.cloud_attempts = Some(vec![stalled]);
         store.completed(slow);
         // A recording that failed with too many gaps at the start, counted apart (N-11).
         let mut failed = SessionMetrics::new(
@@ -1104,6 +1171,12 @@ mod tests {
             .all(|record| record.earlier_run));
         assert_eq!(restarted.recent_slow.len(), 1);
         assert_eq!(restarted.recent_slow[0].stop_to_complete_ms, 5_767);
+        let kept = &restarted.recent_slow[0];
+        assert_eq!(kept.cloud_fallback, Some(crate::cloud::CloudError::Timeout));
+        assert_eq!(kept.local_used, Some(true));
+        let trace = &kept.cloud_attempts.as_ref().expect("cloud steps kept")[0];
+        assert_eq!(trace.stopped_in, Some(crate::cloud::Step::Send));
+        assert!(trace.abandoned);
         assert_eq!(
             restarted.gaps.bands[2],
             GapBand {
@@ -1129,6 +1202,8 @@ mod tests {
             fault_position: None,
             memory: None,
             gpu: None,
+            cloud_fallback: None,
+            cloud_attempts: None,
         }
     }
 
@@ -1144,7 +1219,19 @@ mod tests {
             store.snapshot().history_problem,
             Some(HistoryProblem::Unreadable)
         );
-        assert!(folder.join("diagnostics-history.broken.json").is_file());
+        let aside = |folder: &std::path::Path| {
+            std::fs::read_dir(folder)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("diagnostics-history.broken-")
+                })
+                .count()
+        };
+        assert_eq!(aside(&folder), 1);
         // The next save writes a fresh file; the problem from the start stays shown.
         let saved = store.failed(a_failure(1));
         assert_eq!(saved.history_problem, Some(HistoryProblem::Unreadable));
@@ -1155,10 +1242,17 @@ mod tests {
             None
         );
 
-        // A file from a newer version is not read over.
-        std::fs::write(&path, br#"{"schema_version": 99, "errors": []}"#).unwrap();
-        let newer = DiagnosticsStore::with_history(path.clone()).snapshot();
-        assert_eq!(newer.history_problem, Some(HistoryProblem::Unreadable));
+        // A file from a newer version is neither read nor written over (C2-07).
+        let future = br#"{"schema_version": 99, "errors": []}"#;
+        std::fs::write(&path, future).unwrap();
+        let newer = DiagnosticsStore::with_history(path.clone());
+        assert_eq!(
+            newer.snapshot().history_problem,
+            Some(HistoryProblem::Newer)
+        );
+        let _ = newer.failed(a_failure(2));
+        assert_eq!(std::fs::read(&path).unwrap(), future);
+        assert_eq!(aside(&folder), 1);
 
         // One record a later version changed is skipped; the others are kept.
         let good = serde_json::to_value(ErrorRecord {

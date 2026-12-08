@@ -32,6 +32,9 @@ pub(crate) enum PipelineCommand {
     Hotkey(HotkeyEvent, Option<Target>, u64, Instant),
     CopyLastResult(u64),
     Cancel,
+    /// From the lock screen and wake-up watcher: stop the recording in progress, if any
+    /// when it is handled. It never starts one (review 2026-12-09, C2-01/A2-01).
+    LockStop,
     RetryEngine,
     ReloadEngine,
     SaveSettings(
@@ -160,6 +163,10 @@ impl PipelineSender {
             notice(app, message);
             return;
         }
+        if phase == IDLE && event != HotkeyEvent::Repaste && SCREEN_LOCKED.load(Ordering::Acquire) {
+            // Nothing is recorded on the lock screen (review 2026-12-09, A2-03).
+            return;
+        }
         let generation = self.cancellation.load(Ordering::Acquire);
         let target = input::capture_target();
         if matches!(phase, IDLE | UNAVAILABLE) {
@@ -205,6 +212,11 @@ impl PipelineSender {
             // keys are sent stops it, and the result stays on the clipboard (review 2026-12,
             // N-03). Keys already sent cannot be taken back.
             COPY_ONLY.store(true, Ordering::Release);
+            // Said with the outcome (review 2026-12-09, C2-06).
+            STOP_NOTE.store(
+                if resumed { STOP_RESUMED } else { STOP_LOCKED },
+                Ordering::Release,
+            );
             self.cancellation.fetch_add(1, Ordering::AcqRel);
             return true;
         }
@@ -221,10 +233,13 @@ impl PipelineSender {
             Ordering::Release,
         );
         if matches!(phase, STARTING | RECORDING) {
-            // Stopped by the pipeline itself at its next tick, not through the command
-            // queue, which can be full (review 2026-12, G-04/N-03). What was said so far
-            // is recognized and copied.
-            LOCK_STOP.store(true, Ordering::Release);
+            // A stop-only command: it also ends a wait for the worker during the recording
+            // at once. When the queue is full, the pipeline stops the recording at its
+            // next tick instead (review 2026-12, G-04/N-03; 2026-12-09, C2-01/A2-01).
+            // What was said so far is recognized and copied.
+            if self.sender.try_send(PipelineCommand::LockStop).is_err() {
+                LOCK_STOP.store(true, Ordering::Release);
+            }
             crate::overlay::transcribing(app);
         }
         notice(
@@ -285,7 +300,7 @@ fn notice(app: &AppHandle, message: &'static str) {
 
 /// A recording's outcome: shown once the recording indicator closes, never dropped
 /// (ordinary notices are skipped while the indicator is shown).
-fn outcome_notice(app: &AppHandle, message: &'static str) {
+fn outcome_notice(app: &AppHandle, message: &str) {
     let _ = app.emit("user_notice", message);
     crate::overlay::flash_outcome(app, message);
 }
@@ -315,6 +330,7 @@ fn is_urgent(command: &PipelineCommand, session: &SessionState) -> bool {
             session,
             SessionState::Recording(_) | SessionState::StoppingCapture(_)
         ),
+        PipelineCommand::LockStop => matches!(session, SessionState::Recording(_)),
         _ => false,
     }
 }
@@ -379,8 +395,13 @@ impl WaitKeys<'_> {
         if !is_urgent(&command, &self.coordinator.session) {
             return Some(command);
         }
-        match command {
-            PipelineCommand::Hotkey(_, target, _, received) => {
+        let (target, received) = match command {
+            PipelineCommand::Hotkey(_, target, _, received) => (Some(target), received),
+            PipelineCommand::LockStop => (Some(None), Instant::now()),
+            _ => (None, Instant::now()),
+        };
+        match target {
+            Some(target) => {
                 if let Some(metrics) = self.metrics.as_mut() {
                     metrics.stop_requested(received);
                 }
@@ -394,7 +415,7 @@ impl WaitKeys<'_> {
                     }
                 }
             }
-            _ => {
+            None => {
                 if let Action::CancelCapture(id) = self.coordinator.request_cancel() {
                     self.overlay.hide();
                     if self
@@ -683,11 +704,20 @@ const REVISE_WITHIN: Duration = Duration::from_secs(600);
 /// A new compose recording: a freshly copied text means a new task (no previous text);
 /// otherwise the text composed within `REVISE_WITHIN` is offered for revision, with the
 /// reference it was written from.
-fn start_compose(copied: Option<String>, provider: &str) -> ComposeSession {
+/// `use_reference`: the setting to use copied text. Off, the reference kept with the last
+/// text is not sent again either (review 2026-12-09, C2-02).
+fn start_compose(copied: Option<String>, provider: &str, use_reference: bool) -> ComposeSession {
     let last = LAST_COMPOSE.lock().ok().and_then(|last| {
         last.as_ref()
             .filter(|last| last.revisable_with(provider, Instant::now()))
-            .map(|last| (last.text.clone(), last.reference.clone()))
+            .map(|last| {
+                let reference = if use_reference {
+                    last.reference.clone()
+                } else {
+                    String::new()
+                };
+                (last.text.clone(), reference)
+            })
     });
     compose_session_from(copied, last)
 }
@@ -839,6 +869,10 @@ fn draft_text(
     reports: &mut Vec<crate::diagnostics::CloudDraft>,
 ) -> Result<String, DraftError> {
     use crate::cloud::Provider;
+    if abandoned.load(Ordering::Acquire) {
+        // Cancelled before anything was sent.
+        return Err(DraftError::Local(crate::polish::PolishError::Empty));
+    }
     let cloud = |provider: Provider| -> (Provider, String) {
         let model = match provider {
             Provider::OpenAi => polish.openai_model.clone(),
@@ -1142,9 +1176,10 @@ async fn apply_settings(
                 return Err(error.to_string());
             }
         };
-        if current.recognition.mode != "cloud" {
-            // Free the memory (and the GPU) this PC's recognizer used; it is loaded again
-            // only if a cloud recognition fails.
+        if current.recognition.mode != "cloud" && engine.device() != Some("cuda") {
+            // Free the memory this PC's recognizer used on the CPU; it is loaded again only
+            // if the cloud is slow or fails. On the GPU it stays, to stand in for the cloud
+            // at once (its requests stalled now and then, 2026-12-09).
             let _ = engine.clear().await;
         }
         coordinator.engine = EngineState::Ready;
@@ -1235,8 +1270,17 @@ const COUNTDOWN_SECONDS: u64 = 30;
 static REPREPARE_AFTER_CANCEL: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Set by `keep_after_lock`: the pipeline stops the recording in progress at its next tick.
+/// Set by `keep_after_lock` when the queue was full: the pipeline stops the recording in
+/// progress at its next tick.
 static LOCK_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The lock screen is shown (or another secure desktop): no recording starts.
+static SCREEN_LOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Called by the lock screen watcher at every tick.
+pub fn set_screen_locked(locked: bool) {
+    SCREEN_LOCKED.store(locked, Ordering::Release);
+}
 
 /// The recording stopped without the user pressing anything, with audio to recognize.
 /// Esc cancels from the start of a recording until the text is ready: recording,
@@ -1287,9 +1331,9 @@ fn mid_recording_gap(
 fn capture_fault(
     diagnostics: &crate::recording::CaptureDiagnostics,
 ) -> crate::diagnostics::CaptureFault {
-    if diagnostics.stream_error_kind == Some(BackendKind::Xrun)
-        && diagnostics.startup_xruns >= crate::audio::MAX_STARTUP_XRUNS
-    {
+    // Decided by the first fatal error, not by the last error's kind and the count of
+    // tolerated gaps (review 2026-12-09, C2-11).
+    if diagnostics.failed_at_start {
         crate::diagnostics::CaptureFault::StartupGaps
     } else {
         crate::diagnostics::CaptureFault::Other
@@ -1297,43 +1341,51 @@ fn capture_fault(
 }
 
 /// The outcome message for a session whose recording stopped by itself, if any.
-fn stop_outcome_message(note: u8, outcome: &DeliveryOutcome) -> Option<&'static str> {
-    match (note, outcome) {
+fn stop_outcome_message(note: u8, outcome: &DeliveryOutcome) -> Option<String> {
+    let reason = match note {
+        STOP_MAX_DURATION => "300秒の上限で録音が自動的に止まりました",
+        STOP_GAP => "録音中に音声が途切れたため、録音を止めました",
+        STOP_LOCKED => "画面がロックされたため、録音・入力を止めました",
+        STOP_RESUMED => "スリープから復帰したため、録音・入力を止めました",
+        _ => return None,
+    };
+    // Stopped by the PC, not the user: a cancel it caused is said with the reason.
+    let by_pc = matches!(note, STOP_LOCKED | STOP_RESUMED);
+    let copied = if note == STOP_GAP {
+        "途切れるまでの部分をクリップボードにコピーしました（入力はしていません）。確かめてからCtrl+Vで貼り付けてください"
+    } else if note == STOP_MAX_DURATION {
+        "そこまでの内容をコピーしました（入力はしていません）。確かめてからCtrl+Vで貼り付けてください"
+    } else {
+        "結果はクリップボードにコピーしました（入力はしていません）。確かめてからCtrl+Vで貼り付けてください"
+    };
+    let tail = match outcome {
         // The keys were sent; whether the window took them is not known (review 2026-12,
-        // N-14).
-        (STOP_MAX_DURATION, DeliveryOutcome::SentUnverified) => Some(
-            "300秒の上限で録音が自動的に止まりました。そこまでの内容の貼り付けを実行しました。入力されたか確かめてください",
-        ),
-        (STOP_MAX_DURATION, DeliveryOutcome::CopiedOnly(reason))
-            if *reason != CopiedReason::Cancelled =>
-        {
-            Some("300秒の上限で録音が自動的に止まりました。そこまでの内容をコピーしました。Ctrl+Vで貼り付けてください")
+        // N-14). Only the time limit types: the others are copy-only.
+        DeliveryOutcome::SentUnverified if note == STOP_MAX_DURATION => {
+            "。そこまでの内容の貼り付けを実行しました。入力されたか確かめてください"
         }
-        (STOP_GAP, DeliveryOutcome::CopiedOnly(reason)) if *reason != CopiedReason::Cancelled => Some(
-            "録音中に音声が途切れたため、録音を止めました。途切れるまでの部分をクリップボードにコピーしました（入力はしていません）。確かめてからCtrl+Vで貼り付けてください",
-        ),
-        (STOP_LOCKED, DeliveryOutcome::CopiedOnly(reason)) if *reason != CopiedReason::Cancelled => Some(
-            "画面がロックされたため、録音を止めました。結果はクリップボードにコピーしました（入力はしていません）。確かめてからCtrl+Vで貼り付けてください",
-        ),
-        (STOP_RESUMED, DeliveryOutcome::CopiedOnly(reason)) if *reason != CopiedReason::Cancelled => Some(
-            "スリープから復帰したため、録音を止めました。結果はクリップボードにコピーしました（入力はしていません）。確かめてからCtrl+Vで貼り付けてください",
-        ),
+        DeliveryOutcome::SentUnverified => return None,
+        // Something else is on the clipboard now: pasting it would enter that, not this
+        // result (review 2026-12-09, C2-06).
+        DeliveryOutcome::CopiedOnly(CopiedReason::ClipboardChanged) => {
+            "。クリップボードが別の内容に変わったため、入力していません（クリップボードの内容は今回の結果ではありません）。直前の結果は再入力のショートカットで入力できます"
+        }
+        DeliveryOutcome::CopiedOnly(CopiedReason::Cancelled) if !by_pc => return None,
+        DeliveryOutcome::CopiedOnly(_) => return Some(format!("{reason}。{copied}")),
+        DeliveryOutcome::Cancelled if !by_pc => return None,
+        DeliveryOutcome::Cancelled => {
+            "。直前の結果は保持しています（再入力のショートカットで入力できます）"
+        }
         // Neither typed nor copied: the reason for the stop is still said.
-        (
-            STOP_MAX_DURATION,
-            DeliveryOutcome::ClipboardUnavailable | DeliveryOutcome::SendFailed(_),
-        ) => Some("300秒の上限で録音が自動的に止まりましたが、結果を入力・コピーできませんでした。直前の結果は保持しています（再入力のショートカットで入力できます）"),
-        (STOP_GAP, DeliveryOutcome::ClipboardUnavailable | DeliveryOutcome::SendFailed(_)) => Some(
-            "録音中に音声が途切れたため録音を止めましたが、結果をコピーできませんでした。直前の結果は保持しています（再入力のショートカットで入力できます）",
-        ),
-        (STOP_LOCKED, DeliveryOutcome::ClipboardUnavailable | DeliveryOutcome::SendFailed(_)) => Some(
-            "画面がロックされたため録音を止めましたが、結果をコピーできませんでした。直前の結果は保持しています（再入力のショートカットで入力できます）",
-        ),
-        (STOP_RESUMED, DeliveryOutcome::ClipboardUnavailable | DeliveryOutcome::SendFailed(_)) => Some(
-            "スリープから復帰したため録音を止めましたが、結果をコピーできませんでした。直前の結果は保持しています（再入力のショートカットで入力できます）",
-        ),
-        _ => None,
-    }
+        DeliveryOutcome::ClipboardUnavailable => {
+            "が、結果を入力・コピーできませんでした。直前の結果は保持しています（再入力のショートカットで入力できます）"
+        }
+        // Copied, then the keys failed part way: some may have arrived.
+        DeliveryOutcome::SendFailed(_) => {
+            "。結果はクリップボードにありますが、貼り付けの送信が途中で失敗しました。入力先を確かめてから、必要ならCtrl+Vで貼り付けてください。直前の結果は保持しています"
+        }
+    };
+    Some(format!("{reason}{tail}"))
 }
 
 async fn deliver(
@@ -1345,7 +1397,13 @@ async fn deliver(
 ) -> Result<DeliveryOutcome, ()> {
     let copy_only = COPY_ONLY.load(Ordering::Acquire);
     let target = target.filter(|_| !copy_only);
+    let hotkey_app = app.clone();
     let outcome = tokio::task::spawn_blocking(move || {
+        // Esc goes back to the window being typed into before any key is sent, not at
+        // the pipeline's next tick (review 2026-12-09, C2-04).
+        if let Some(service) = hotkey_app.try_state::<crate::hotkeys::HotkeyService>() {
+            service.release_escape_now();
+        }
         input::deliver_cancellable(&text, target, &cancellation, expected_generation)
     })
     .await;
@@ -1354,7 +1412,7 @@ async fn deliver(
         .ok()
         .and_then(|outcome| stop_outcome_message(STOP_NOTE.load(Ordering::Acquire), outcome))
     {
-        outcome_notice(app, message);
+        outcome_notice(app, &message);
         return outcome.map_err(|_| ());
     }
     match &outcome {
@@ -1379,17 +1437,24 @@ async fn deliver(
             app,
             "結果をクリップボードにコピーしました（入力はしていません）。確かめてからCtrl+Vで貼り付けてください",
         ),
+        // Something else is on the clipboard now: Ctrl+V would enter that (review
+        // 2026-12-09, C2-06).
+        Ok(DeliveryOutcome::CopiedOnly(CopiedReason::ClipboardChanged)) => outcome_notice(
+            app,
+            "クリップボードが別の内容に変わったため、入力していません（クリップボードの内容は今回の結果ではありません）。直前の結果は再入力のショートカットで入力できます",
+        ),
         Ok(DeliveryOutcome::CopiedOnly(_)) => outcome_notice(
             app,
-            "結果をコピーしました。入力先が変わった場合は手動で貼り付けてください",
+            "入力先が変わったため、入力せずに結果をコピーしました。確かめてからCtrl+Vで貼り付けてください",
         ),
         Ok(DeliveryOutcome::ClipboardUnavailable) => outcome_notice(
             app,
             "クリップボードを使用できません。直前の結果は保持しています",
         ),
+        // Copied first, then the keys failed part way: some may have arrived.
         Ok(DeliveryOutcome::SendFailed(_)) => outcome_notice(
             app,
-            "入力先への送信は確認できません。直前の結果は保持しています",
+            "貼り付けの送信が途中で失敗しました。入力先を確かめてから、必要ならCtrl+Vで貼り付けてください（結果はクリップボードと直前の結果にあります）",
         ),
         Err(_) => outcome_notice(app, "入力処理を完了できませんでした"),
     }
@@ -1443,6 +1508,12 @@ fn record_failure(
         fault_position,
         memory: diagnostics::MemoryState::now(),
         gpu,
+        cloud_fallback: metrics
+            .as_ref()
+            .and_then(|metrics| metrics.report.cloud_fallback),
+        cloud_attempts: metrics
+            .as_ref()
+            .and_then(|metrics| metrics.report.cloud_attempts.clone()),
     });
     let _ = app.emit_to("main", "diagnostics", state);
 }
@@ -1826,48 +1897,42 @@ async fn on_capture_event(event: CaptureEvent, context: PipelineContext<'_>) -> 
                 metrics.report.stream_failure = stream_failure.map(str::to_owned);
             }
             let transcription = if cloud {
-                // The whole recording, after stop. If the cloud fails, this PC recognizes
-                // it (loading its model first, slow on a PC without a GPU): the speech is
-                // never lost to a bad connection.
-                match recognize_in_cloud(app, hotkeys, &audio.samples, &dictionary_hints, english)
-                    .await
-                {
-                    Ok((model, transcription)) => {
-                        cloud_used = true;
-                        if let Some(metrics) = metrics.as_mut() {
-                            metrics.report.device = Some("cloud".into());
-                            metrics.report.cloud_model =
-                                (!model.is_empty()).then(|| model.to_owned());
-                        }
-                        transcription
-                    }
-                    Err(error) => {
-                        notice(app, error.transcribe_notice());
-                        if let Some(metrics) = metrics.as_mut() {
-                            metrics.report.cloud_fallback = Some(error);
-                        }
-                        let local = recognize_again(
-                            app,
-                            worker,
-                            hotkeys,
-                            id,
-                            &audio.samples,
-                            &dictionary_hints,
-                            english,
-                        )
-                        .await;
-                        if let Some(metrics) = metrics.as_mut() {
-                            metrics.report.device = worker.device().map(str::to_owned);
-                            metrics.report.model = DiagnosticModel::from_preset(
-                                worker.selection().map(|model| model.preset.as_str()),
-                            );
-                        }
-                        if matches!(local, Transcription::Completed(Ok(_))) {
-                            outcome_notice(app, error.transcribe_notice());
-                        }
-                        local
+                // The whole recording, after stop, to Groq; this PC recognizes it too when
+                // the cloud is slow or fails (at once when its GPU engine is loaded): the
+                // speech is never lost to a bad connection, and a stalled request no longer
+                // holds the result (65 s for 7 s of speech, 2026-12-09).
+                let outcome = recognize_cloud_first(
+                    app,
+                    worker,
+                    hotkeys,
+                    id,
+                    &audio.samples,
+                    &dictionary_hints,
+                    english,
+                )
+                .await;
+                cloud_used = outcome.cloud_model.is_some();
+                if let Some(metrics) = metrics.as_mut() {
+                    metrics.report.cloud_attempts =
+                        (!outcome.traces.is_empty()).then(|| outcome.traces.clone());
+                    metrics.report.local_used = outcome.local_used;
+                    metrics.report.cloud_fallback = outcome.cloud_error;
+                    if let Some(model) = outcome.cloud_model {
+                        metrics.report.device = Some("cloud".into());
+                        metrics.report.cloud_model = Some(model.to_owned());
+                    } else if outcome.local_used == Some(true) {
+                        metrics.report.device = worker.device().map(str::to_owned);
+                        metrics.report.model = DiagnosticModel::from_preset(
+                            worker.selection().map(|model| model.preset.as_str()),
+                        );
                     }
                 }
+                if let (Some(error), Transcription::Completed(Ok(_))) =
+                    (outcome.cloud_error, &outcome.transcription)
+                {
+                    outcome_notice(app, error.transcribe_notice());
+                }
+                outcome.transcription
             } else if streamed.is_some() && samples.len() < crate::streaming::MIN_TAIL_SAMPLES {
                 Transcription::Completed(Ok(crate::worker::TranscriptionResult {
                     text: String::new(),
@@ -1899,6 +1964,8 @@ async fn on_capture_event(event: CaptureEvent, context: PipelineContext<'_>) -> 
                         response = &mut request => break Transcription::Completed(response),
                         command = hotkeys.recv() => match command {
                             Some(PipelineCommand::Cancel) => break Transcription::Cancelled,
+                            // Already stopped: the result is only copied (keep_after_lock).
+                            Some(PipelineCommand::LockStop) => {}
                             Some(command) => {
                                 reject_settings(command);
                                 notice(app, "認識中です");
@@ -2025,7 +2092,9 @@ async fn on_capture_event(event: CaptureEvent, context: PipelineContext<'_>) -> 
             let mut outcome = Outcome::Failed;
             let disconnected = matches!(&transcription, Transcription::Disconnected);
             match transcription {
-                Transcription::Cancelled | Transcription::Disconnected if cloud_used => {
+                // Cloud mode: the recognition already left this PC's engine in order
+                // (recognize_cloud_first stops it if its request was interrupted).
+                Transcription::Cancelled | Transcription::Disconnected if cloud || cloud_used => {
                     coordinator.request_cancel();
                     overlay.hide();
                     update_gate(coordinator, gate);
@@ -2035,24 +2104,14 @@ async fn on_capture_event(event: CaptureEvent, context: PipelineContext<'_>) -> 
                 }
                 Transcription::Cancelled | Transcription::Disconnected => {
                     coordinator.request_cancel();
-                    coordinator.engine = if cloud {
-                        EngineState::Ready
-                    } else {
-                        EngineState::Unavailable
-                    };
+                    coordinator.engine = EngineState::Unavailable;
                     let _ = worker.clear().await; // Never resend an interrupted request.
-                    if !cloud {
-                        REPREPARE_AFTER_CANCEL.store(true, Ordering::Release);
-                    }
+                    REPREPARE_AFTER_CANCEL.store(true, Ordering::Release);
                     overlay.hide();
                     update_gate(coordinator, gate);
                     notice(
                         app,
-                        if cloud {
-                            "認識を取り消しました"
-                        } else {
-                            "認識を取り消しました。認識エンジンを準備し直しています"
-                        },
+                        "認識を取り消しました。認識エンジンを準備し直しています",
                     );
                     finish_metrics(app, metrics, id, Outcome::Cancelled);
                     return !disconnected;
@@ -2071,15 +2130,23 @@ async fn on_capture_event(event: CaptureEvent, context: PipelineContext<'_>) -> 
                     }
                     if cancellation.load(Ordering::Acquire) != expected_generation {
                         coordinator.request_cancel();
-                        coordinator.engine = EngineState::Unavailable;
-                        let _ = worker.clear().await;
-                        REPREPARE_AFTER_CANCEL.store(true, Ordering::Release);
-                        overlay.hide();
-                        update_gate(coordinator, gate);
-                        notice(
-                            app,
-                            "認識を取り消しました。認識エンジンを準備し直しています",
-                        );
+                        if cloud || cloud_used {
+                            // Recognized in the cloud: the local worker was not asked, so
+                            // it stays as it was (review 2026-12-09, A2-02/C2-05).
+                            overlay.hide();
+                            update_gate(coordinator, gate);
+                            notice(app, "認識を取り消しました");
+                        } else {
+                            coordinator.engine = EngineState::Unavailable;
+                            let _ = worker.clear().await;
+                            REPREPARE_AFTER_CANCEL.store(true, Ordering::Release);
+                            overlay.hide();
+                            update_gate(coordinator, gate);
+                            notice(
+                                app,
+                                "認識を取り消しました。認識エンジンを準備し直しています",
+                            );
+                        }
                         finish_metrics(app, metrics, id, Outcome::Cancelled);
                         return true;
                     }
@@ -2241,7 +2308,15 @@ async fn on_capture_event(event: CaptureEvent, context: PipelineContext<'_>) -> 
                             let abandoned = Arc::new(std::sync::atomic::AtomicBool::new(false));
                             let request = tokio::task::spawn_blocking({
                                 let abandoned = abandoned.clone();
-                                move || write_draft(&polish, &original, &context, &abandoned)
+                                let cancellation = cancellation.clone();
+                                move || {
+                                    // A cancel since the recognition: nothing is sent
+                                    // (review 2026-12-09, C2-03).
+                                    if cancellation.load(Ordering::Acquire) != expected_generation {
+                                        abandoned.store(true, Ordering::Release);
+                                    }
+                                    write_draft(&polish, &original, &context, &abandoned)
+                                }
                             });
                             let mut cloud_drafts = Vec::new();
                             tokio::pin!(request);
@@ -2260,6 +2335,8 @@ async fn on_capture_event(event: CaptureEvent, context: PipelineContext<'_>) -> 
                                             abandoned.store(true, Ordering::Release);
                                             break Err(DraftError::Local(crate::polish::PolishError::Empty));
                                         }
+                                        // Already stopped: the result is only copied (keep_after_lock).
+                                        Some(PipelineCommand::LockStop) => {}
                                         Some(command) => {
                                             reject_settings(command);
                                             notice(app, "整形中です");
@@ -2267,9 +2344,22 @@ async fn on_capture_event(event: CaptureEvent, context: PipelineContext<'_>) -> 
                                     }
                                 }
                             };
+                            // Cancelled while the draft was being written, with the
+                            // answer already in: it is not used (C2-03).
+                            let drafted = if !polish_cancelled
+                                && cancellation.load(Ordering::Acquire) != expected_generation
+                            {
+                                polish_cancelled = true;
+                                Err(DraftError::Local(crate::polish::PolishError::Empty))
+                            } else {
+                                drafted
+                            };
                             // The chosen cloud service was slow and the other one wrote the draft.
-                            let used_backup =
-                                cloud_drafts.iter().any(|draft| draft.fallback && draft.ok);
+                            let backup_service = cloud_drafts
+                                .iter()
+                                .find(|draft| draft.fallback && draft.ok)
+                                .map(|draft| draft.service.clone());
+                            let used_backup = backup_service.is_some();
                             // The polish model pushed the punctuation model off the GPU
                             // (6 GB holds one); load it back now, not at the next recording.
                             if let Some(punctuation) =
@@ -2295,7 +2385,10 @@ async fn on_capture_event(event: CaptureEvent, context: PipelineContext<'_>) -> 
                                 Ok(text) => {
                                     // Kept for a spoken revision ("shorter") within minutes.
                                     if composing {
-                                        remember_compose(&text, &compose_reference, &provider);
+                                        // Under the service that wrote it: a text the
+                                        // backup wrote is offered only to the backup.
+                                        let writer = backup_service.as_deref().unwrap_or(&provider);
+                                        remember_compose(&text, &compose_reference, writer);
                                     }
                                     // A composed text is new writing, not a corrected transcript.
                                     if !composing {
@@ -2536,36 +2629,15 @@ async fn recognize_again(
     hints: &[String],
     english: bool,
 ) -> Transcription {
-    use crate::worker::WorkerError;
-    if prepare_saved_model(app, worker).await.is_err() {
-        return Transcription::Completed(Err(WorkerError::Launch));
-    }
-    let Some(active) = worker.handle_mut() else {
-        return Transcription::Completed(Err(WorkerError::Launch));
-    };
-    active.set_topics(glossary_topics(app));
-    let seconds = samples.len() as u64 / 16_000;
-    let limit = if worker.device() == Some("cuda") {
-        Duration::from_secs(30 + seconds / 2)
-    } else {
-        Duration::from_secs(60 + seconds * 2)
-    };
-    let active = worker.handle_mut().expect("prepared above");
-    let request = tokio::time::timeout(limit, async {
-        if english {
-            active.transcribe_english(id, samples).await
-        } else {
-            active.transcribe_with_hints(id, samples, hints, "").await
-        }
-    });
+    let request = local_whole(app, worker, id, samples, hints, english, true);
     tokio::pin!(request);
     loop {
         tokio::select! {
-            response = &mut request => {
-                break Transcription::Completed(response.unwrap_or(Err(WorkerError::Timeout)))
-            }
+            response = &mut request => break Transcription::Completed(response),
             command = hotkeys.recv() => match command {
                 Some(PipelineCommand::Cancel) => break Transcription::Cancelled,
+                // Already stopped: the result is only copied (keep_after_lock).
+                Some(PipelineCommand::LockStop) => {}
                 Some(command) => {
                     reject_settings(command);
                     notice(app, "認識中です");
@@ -2576,52 +2648,295 @@ async fn recognize_again(
     }
 }
 
-/// Recognize the whole recording on Groq (the cloud mode). Esc cancels the wait (the
-/// request may still finish; its answer is dropped).
-async fn recognize_in_cloud(
+/// Recognize the whole recording on this PC (no recognition while speaking, so with the
+/// glossary topics). `prepare`: load the saved model first (a no-op when it is loaded).
+/// Takes longer than the usual path when the model loads, so the limit is generous but
+/// bounded.
+async fn local_whole(
     app: &AppHandle,
-    hotkeys: &mut mpsc::Receiver<PipelineCommand>,
+    worker: &mut RuntimeEngine,
+    id: uuid::Uuid,
     samples: &[f32],
     hints: &[String],
     english: bool,
-) -> Result<(&'static str, Transcription), crate::cloud::CloudError> {
+    prepare: bool,
+) -> Result<crate::worker::TranscriptionResult, crate::worker::WorkerError> {
+    use crate::worker::WorkerError;
+    if (prepare || worker.handle_mut().is_none()) && prepare_saved_model(app, worker).await.is_err()
+    {
+        return Err(WorkerError::Launch);
+    }
+    let seconds = samples.len() as u64 / 16_000;
+    let limit = if worker.device() == Some("cuda") {
+        Duration::from_secs(30 + seconds / 2)
+    } else {
+        Duration::from_secs(60 + seconds * 2)
+    };
+    let Some(active) = worker.handle_mut() else {
+        return Err(WorkerError::Launch);
+    };
+    active.set_topics(glossary_topics(app));
+    tokio::time::timeout(limit, async {
+        if english {
+            active.transcribe_english(id, samples).await
+        } else {
+            active.transcribe_with_hints(id, samples, hints, "").await
+        }
+    })
+    .await
+    .unwrap_or(Err(WorkerError::Timeout))
+}
+
+/// A local request still running when the cloud answered gets this long to end: on the GPU
+/// it usually has. Left running, its reply would be read as the answer to the next
+/// request, so after this the engine is stopped (it loads again when next needed).
+const LOCAL_FINISH: Duration = Duration::from_millis(1_500);
+/// Without a loaded GPU engine, this PC starts only when the cloud has not answered by
+/// then (or failed): loading the model, or recognizing on the CPU, costs more than the
+/// usual cloud answer takes.
+const LOCAL_HEDGE: Duration = Duration::from_secs(3);
+
+/// What the cloud mode's recognition gave.
+struct CloudOutcome {
+    transcription: Transcription,
+    /// The Groq model whose text is used (None: this PC's text, or none).
+    cloud_model: Option<&'static str>,
+    /// Why the cloud's text is not used (None: it is, or the wait was cancelled).
+    cloud_error: Option<crate::cloud::CloudError>,
+    /// Whether this PC recognized the recording too (Some), and its result was used (true).
+    local_used: Option<bool>,
+    traces: Vec<crate::cloud::CloudTrace>,
+}
+
+/// Which result the cloud mode takes, from what has come back so far. `cloud`/`local`:
+/// None while waiting, Some(true) for a text, Some(false) for a failure. Groq's large-v3
+/// makes fewer errors than the PC's model, so its text wins whenever it is in time.
+#[derive(Debug, PartialEq, Eq)]
+enum RaceStep {
+    Cloud,
+    Local,
+    /// Both failed: this PC's failure goes on (the usual failure handling).
+    Failed,
+    /// The cloud answered while this PC's request runs: give it LOCAL_FINISH.
+    FinishLocal,
+    /// The cloud failed before this PC started: start it now.
+    StartLocal,
+    Wait,
+}
+
+fn race_step(
+    cloud: Option<bool>,
+    local: Option<bool>,
+    local_started: bool,
+    grace_over: bool,
+) -> RaceStep {
+    match (cloud, local) {
+        (Some(true), Some(_)) => RaceStep::Cloud,
+        (Some(true), None) if !local_started => RaceStep::Cloud,
+        (Some(true), None) => RaceStep::FinishLocal,
+        (Some(false), Some(true)) => RaceStep::Local,
+        (Some(false), Some(false)) => RaceStep::Failed,
+        (Some(false), None) if !local_started => RaceStep::StartLocal,
+        (None, Some(true)) if grace_over => RaceStep::Local,
+        _ => RaceStep::Wait,
+    }
+}
+
+/// Recognize the whole recording on Groq (the cloud mode), with this PC as the stand-in:
+/// it starts at once when its GPU engine is loaded, else after LOCAL_HEDGE without an
+/// answer or as soon as the cloud fails. The cloud's text is used if it comes within
+/// `cloud_grace` (or before this PC's); otherwise this PC's. The cloud is never waited for
+/// past `transcribe_deadline` (a request still running is left to end on its own; its
+/// answer is dropped). Esc cancels the whole wait.
+async fn recognize_cloud_first(
+    app: &AppHandle,
+    worker: &mut RuntimeEngine,
+    hotkeys: &mut mpsc::Receiver<PipelineCommand>,
+    id: uuid::Uuid,
+    samples: &[f32],
+    hints: &[String],
+    english: bool,
+) -> CloudOutcome {
+    use crate::cloud::CloudError;
+    use std::sync::atomic::AtomicBool;
     // The hints (dictionary words, registered words seen on screen) leave the PC with the
-    // voice only when the user turned that on (R-04).
+    // voice only when the user turned that on (R-04). This PC always uses them.
     let send_hints = app
         .state::<SettingsStore>()
         .load()
         .ok()
         .is_some_and(|loaded| loaded.into_settings().recognition.cloud_hints);
-    let hints = if send_hints {
+    let cloud_hints = if send_hints {
         hints.to_vec()
     } else {
         Vec::new()
     };
-    let samples = samples.to_vec();
+    let traces: Arc<Mutex<Vec<Arc<Mutex<crate::cloud::CloudTrace>>>>> = Arc::default();
     let started = Instant::now();
-    let request =
-        tokio::task::spawn_blocking(move || crate::cloud::transcribe(&samples, &hints, english));
-    tokio::pin!(request);
-    loop {
-        tokio::select! {
-            answer = &mut request => {
-                let (text, model) = answer.map_err(|_| crate::cloud::CloudError::BadResponse)??;
-                let total = Some(diagnostics::elapsed_ms(started));
-                break Ok((model, Transcription::Completed(Ok(crate::worker::TranscriptionResult {
-                    text,
-                    timings: crate::worker::WorkerTimings { total_ms: total, ..Default::default() },
-                    topic_pass: false,
-                }))));
-            }
-            command = hotkeys.recv() => match command {
-                Some(PipelineCommand::Cancel) => break Ok(("", Transcription::Cancelled)),
-                Some(command) => {
-                    reject_settings(command);
-                    notice(app, "認識中です");
+    let begun = tokio::time::Instant::now();
+    let deadline = begun + crate::cloud::transcribe_deadline(samples.len());
+    let grace = begun + crate::cloud::cloud_grace(samples.len());
+    let ready_now = worker.device() == Some("cuda") && worker.handle_mut().is_some();
+    let go = tokio::sync::Notify::new();
+    let local_started = AtomicBool::new(false);
+    enum End {
+        Cloud(String, &'static str),
+        Local(crate::worker::TranscriptionResult, CloudError),
+        Failed(crate::worker::WorkerError, CloudError),
+        Cancelled,
+        Disconnected,
+    }
+    let (end, local_running) = {
+        let request = {
+            let samples = samples.to_vec();
+            let traces = traces.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::cloud::transcribe(&samples, &cloud_hints, english, &traces)
+            })
+        };
+        tokio::pin!(request);
+        let local = async {
+            if !ready_now {
+                tokio::select! {
+                    _ = tokio::time::sleep(LOCAL_HEDGE) => {}
+                    _ = go.notified() => {}
                 }
-                None => break Ok(("", Transcription::Disconnected)),
             }
-        }
+            local_started.store(true, Ordering::Release);
+            local_whole(app, worker, id, samples, hints, english, !ready_now).await
+        };
+        tokio::pin!(local);
+        let mut cloud: Option<Result<(String, &'static str), CloudError>> = None;
+        let mut mine: Option<
+            Result<crate::worker::TranscriptionResult, crate::worker::WorkerError>,
+        > = None;
+        let mut finish_by: Option<tokio::time::Instant> = None;
+        let end = loop {
+            let now = tokio::time::Instant::now();
+            let step = race_step(
+                cloud.as_ref().map(Result::is_ok),
+                mine.as_ref().map(Result::is_ok),
+                local_started.load(Ordering::Acquire),
+                now >= grace,
+            );
+            match step {
+                RaceStep::Cloud => break None,
+                RaceStep::Local | RaceStep::Failed => break None,
+                RaceStep::FinishLocal => {
+                    let by = *finish_by.get_or_insert(now + LOCAL_FINISH);
+                    if now >= by {
+                        break None;
+                    }
+                }
+                RaceStep::StartLocal => go.notify_one(),
+                RaceStep::Wait => {}
+            }
+            tokio::select! {
+                biased;
+                answer = &mut request, if cloud.is_none() => {
+                    cloud = Some(answer.unwrap_or(Err(CloudError::BadResponse)));
+                }
+                result = &mut local, if mine.is_none() => mine = Some(result),
+                _ = tokio::time::sleep_until(deadline), if cloud.is_none() => {
+                    cloud = Some(Err(CloudError::Timeout));
+                }
+                _ = tokio::time::sleep_until(grace), if cloud.is_none() && now < grace
+                    && matches!(mine, Some(Ok(_))) => {}
+                _ = tokio::time::sleep_until(finish_by.unwrap_or(deadline)), if finish_by.is_some() => {}
+                command = hotkeys.recv() => match command {
+                    Some(PipelineCommand::Cancel) => break Some(End::Cancelled),
+                    // Already stopped: the result is only copied (keep_after_lock).
+                    Some(PipelineCommand::LockStop) => {}
+                    Some(command) => {
+                        reject_settings(command);
+                        notice(app, "認識中です");
+                    }
+                    None => break Some(End::Disconnected),
+                }
+            }
+        };
+        let local_running = local_started.load(Ordering::Acquire) && mine.is_none();
+        let end = end.unwrap_or_else(|| match (cloud, mine) {
+            (Some(Ok((text, model))), _) => End::Cloud(text, model),
+            (cloud, Some(Ok(result))) => End::Local(
+                result,
+                cloud.and_then(Result::err).unwrap_or(CloudError::Timeout),
+            ),
+            (cloud, Some(Err(error))) => End::Failed(
+                error,
+                cloud.and_then(Result::err).unwrap_or(CloudError::Timeout),
+            ),
+            (cloud, None) => End::Failed(
+                crate::worker::WorkerError::Timeout,
+                cloud.and_then(Result::err).unwrap_or(CloudError::Timeout),
+            ),
+        });
+        (end, local_running)
+    };
+    let local_asked = local_started.load(Ordering::Acquire);
+    if local_running {
+        // Never leave a reply in the pipe for the next request.
+        let _ = worker.clear().await;
+    }
+    let traces: Vec<crate::cloud::CloudTrace> = traces
+        .lock()
+        .map(|traces| {
+            traces
+                .iter()
+                .filter_map(|trace| {
+                    trace.lock().ok().map(|mut trace| {
+                        trace.abandon();
+                        trace.clone()
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let (transcription, cloud_model, cloud_error, local_used) = match end {
+        End::Cloud(text, model) => (
+            Transcription::Completed(Ok(crate::worker::TranscriptionResult {
+                text,
+                timings: crate::worker::WorkerTimings {
+                    total_ms: Some(diagnostics::elapsed_ms(started)),
+                    ..Default::default()
+                },
+                topic_pass: false,
+            })),
+            Some(model),
+            None,
+            local_asked.then_some(false),
+        ),
+        End::Local(result, error) => (
+            Transcription::Completed(Ok(result)),
+            None,
+            Some(error),
+            Some(true),
+        ),
+        End::Failed(local, error) => (
+            Transcription::Completed(Err(local)),
+            None,
+            Some(error),
+            Some(true),
+        ),
+        End::Cancelled => (
+            Transcription::Cancelled,
+            None,
+            None,
+            local_asked.then_some(false),
+        ),
+        End::Disconnected => (
+            Transcription::Disconnected,
+            None,
+            None,
+            local_asked.then_some(false),
+        ),
+    };
+    CloudOutcome {
+        transcription,
+        cloud_model,
+        cloud_error,
+        local_used,
+        traces,
     }
 }
 
@@ -2753,6 +3068,20 @@ pub async fn run(
         english_before: None,
     });
     let startup = if cloud_mode(&app) {
+        // With an NVIDIA GPU, this PC's recognizer is loaded too, to stand in for a slow
+        // cloud request at once (recognize_cloud_first). Without it, or if it cannot load,
+        // the cloud still works; the PC's model loads only when the cloud is slow or fails.
+        if tokio::task::spawn_blocking(crate::gpu::snapshot)
+            .await
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            let _ = prepare_saved_model(&app, &mut worker).await;
+            if worker.device() != Some("cuda") {
+                let _ = worker.clear().await;
+            }
+        }
         Ok(())
     } else {
         prepare_saved_model(&app, &mut worker).await
@@ -2805,8 +3134,11 @@ pub async fn run(
     // The local model being loaded for this recording. Recognition while speaking waits
     // for it: loading it next to the recognizer's work could run the GPU out of memory.
     let mut warming: Option<(std::thread::JoinHandle<()>, Instant)> = None;
-    // Whether Esc is currently taken as the cancel key (see escape_wanted).
+    // Whether Esc is currently asked for as the cancel key (see escape_wanted); when
+    // Windows refused it, asked again at `escape_retry`, and the user told once.
     let mut escape_armed = false;
+    let mut escape_retry = Instant::now();
+    let mut escape_warned = false;
     // The input window being read when a recording starts, and the words it gave.
     let mut screen_job: Option<std::thread::JoinHandle<crate::screen::ScreenRead>> = None;
     let mut screen_read = crate::screen::ScreenRead::default();
@@ -2817,6 +3149,17 @@ pub async fn run(
             biased;
             command = next_command(&mut held, &mut hotkeys) => {
                 let Some(command) = command else { break };
+                // A stop from the lock screen acts only on a recording still in progress
+                // now; one that already ended (or none) is left alone, and nothing starts.
+                let command = match command {
+                    PipelineCommand::LockStop => {
+                        if !matches!(coordinator.session, SessionState::StartingCapture(_) | SessionState::Recording(_)) {
+                            continue;
+                        }
+                        PipelineCommand::Hotkey(HotkeyEvent::Record, None, cancellation.load(Ordering::Acquire), Instant::now())
+                    }
+                    command => command,
+                };
                 match command {
                     PipelineCommand::Hotkey(event @ (HotkeyEvent::Record | HotkeyEvent::Polish | HotkeyEvent::Compose | HotkeyEvent::English), target, generation, received) => {
                       if event == HotkeyEvent::English
@@ -2870,7 +3213,7 @@ pub async fn run(
                                         .compose_clipboard
                                         .then(crate::input::copied_reference)
                                         .flatten();
-                                    let session = start_compose(copied, &polish.provider);
+                                    let session = start_compose(copied, &polish.provider, polish.compose_clipboard);
                                     notice(&app, if !session.previous.is_empty() {
                                         "作文モード：直前の文章を直すか、新しく作ります"
                                     } else if !session.reference.is_empty() {
@@ -2955,7 +3298,7 @@ pub async fn run(
                       }
                     },
                     // Esc is handled in dispatch() as a cancel request and never queued.
-                    PipelineCommand::Hotkey(HotkeyEvent::Cancel, ..) => {}
+                    PipelineCommand::Hotkey(HotkeyEvent::Cancel, ..) | PipelineCommand::LockStop => {}
                     PipelineCommand::Hotkey(HotkeyEvent::Repaste, target, generation, _) => {
                         if cancellation.load(Ordering::Acquire) != generation {
                             notice(&app, "再貼り付けを取り消しました");
@@ -3068,17 +3411,12 @@ pub async fn run(
                         let _ = app.emit("dictionary_candidates", ());
                     }
                 }
-                // The PC was locked or woke from sleep: stop as if a key had been pressed,
-                // ahead of anything queued.
-                if LOCK_STOP.swap(false, Ordering::AcqRel)
-                    && matches!(coordinator.session, SessionState::StartingCapture(_) | SessionState::Recording(_))
-                {
-                    held.push_front(PipelineCommand::Hotkey(
-                        HotkeyEvent::Record,
-                        None,
-                        cancellation.load(Ordering::Acquire),
-                        Instant::now(),
-                    ));
+                // The PC was locked or woke from sleep and the queue was full: stop ahead
+                // of anything queued. Whether a recording is still in progress is decided
+                // when the command is handled: the capture events below can end it in
+                // this same tick (review 2026-12-09, C2-01).
+                if LOCK_STOP.swap(false, Ordering::AcqRel) {
+                    held.push_front(PipelineCommand::LockStop);
                 }
                 // A cancelled recognition cleared the worker: prepare it again by itself.
                 if matches!(coordinator.session, SessionState::Idle)
@@ -3088,10 +3426,24 @@ pub async fn run(
                     held.push_back(PipelineCommand::RetryEngine);
                 }
                 let wanted = escape_wanted(&coordinator.session);
-                if wanted != escape_armed {
-                    if let Some(service) = app.try_state::<crate::hotkeys::HotkeyService>() {
-                        service.set_escape(wanted);
-                        escape_armed = wanted;
+                if let Some(service) = app.try_state::<crate::hotkeys::HotkeyService>() {
+                    if wanted != escape_armed {
+                        if service.set_escape(wanted) {
+                            escape_armed = wanted;
+                            escape_retry = Instant::now() + Duration::from_secs(1);
+                            escape_warned = false;
+                        }
+                    } else if wanted && service.escape() == crate::hotkeys::ESCAPE_REFUSED {
+                        // Another program holds Esc: pressing it cancels nothing
+                        // (review 2026-12-09, C2-04). Shown when the indicator closes.
+                        if !escape_warned {
+                            escape_warned = true;
+                            outcome_notice(&app, "Escを他のアプリが使っていたため、Escでは取り消せませんでした。取り消すときはトレイのメニューから操作してください");
+                        }
+                        if Instant::now() >= escape_retry {
+                            service.set_escape(true);
+                            escape_retry = Instant::now() + Duration::from_secs(1);
+                        }
                     }
                 }
                 loop {
@@ -3321,6 +3673,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_cloud_wins_when_in_time_and_this_pc_stands_in_otherwise() {
+        use RaceStep::*;
+        // Nothing back yet: wait (this PC starts by itself after LOCAL_HEDGE).
+        assert_eq!(race_step(None, None, false, false), Wait);
+        assert_eq!(race_step(None, None, true, true), Wait);
+        // The cloud's text is used at once if this PC was not asked or has answered.
+        assert_eq!(race_step(Some(true), None, false, false), Cloud);
+        assert_eq!(race_step(Some(true), Some(true), true, false), Cloud);
+        assert_eq!(race_step(Some(true), Some(false), true, true), Cloud);
+        // ...and this PC's running request gets a moment to end.
+        assert_eq!(race_step(Some(true), None, true, false), FinishLocal);
+        // This PC's text waits for the cloud until the grace is over.
+        assert_eq!(race_step(None, Some(true), true, false), Wait);
+        assert_eq!(race_step(None, Some(true), true, true), Local);
+        // A failed cloud starts this PC at once, then its text is used.
+        assert_eq!(race_step(Some(false), None, false, false), StartLocal);
+        assert_eq!(race_step(Some(false), None, true, false), Wait);
+        assert_eq!(race_step(Some(false), Some(true), true, false), Local);
+        // This PC failed: the cloud is still waited for (until its deadline).
+        assert_eq!(race_step(None, Some(false), true, true), Wait);
+        assert_eq!(race_step(Some(false), Some(false), true, true), Failed);
+    }
+
+    #[test]
     fn a_gap_and_the_limit_stop_a_recording_by_itself_but_a_fault_does_not() {
         assert!(stopped_by_itself(CaptureStopReason::Gap));
         assert!(stopped_by_itself(CaptureStopReason::MaxDuration));
@@ -3338,6 +3714,7 @@ mod tests {
                 stream_error: None,
                 stream_error_kind: kind,
                 fault_position: at_ms.map(|ms| (0, ms, 1)),
+                failed_at_start: false,
                 timings: crate::audio::CaptureStopTimings {
                     began: std::time::Instant::now(),
                     stream_stop_ms: 0,
@@ -3358,18 +3735,21 @@ mod tests {
             CaptureStopReason::Gap,
             &diagnostics(Some(BackendKind::Xrun), Some(200))
         ));
-        // Failures that are not gaps in the middle are told apart (N-11): the 11th gap
-        // at the start, against the 10 tolerated, is a start-up failure.
+        // Failures that are not gaps in the middle are told apart (N-11) by the first
+        // fatal error, as audio.rs recorded it (C2-11).
         let mut eleventh = diagnostics(Some(BackendKind::Xrun), Some(20));
         eleventh.startup_xruns = crate::audio::MAX_STARTUP_XRUNS;
+        eleventh.failed_at_start = true;
         assert_eq!(
             capture_fault(&eleventh),
             crate::diagnostics::CaptureFault::StartupGaps
         );
-        let mut ninth = diagnostics(Some(BackendKind::Xrun), Some(20));
-        ninth.startup_xruns = crate::audio::MAX_STARTUP_XRUNS - 1;
+        // Ten tolerated gaps at the start, then another failure whose last reported
+        // kind is still a gap: not a start-up failure.
+        let mut later = diagnostics(Some(BackendKind::Xrun), Some(20));
+        later.startup_xruns = crate::audio::MAX_STARTUP_XRUNS;
         assert_eq!(
-            capture_fault(&ninth),
+            capture_fault(&later),
             crate::diagnostics::CaptureFault::Other
         );
         assert_eq!(
@@ -3411,7 +3791,24 @@ mod tests {
             .is_some_and(|message| message.starts_with("画面がロックされた")));
         assert!(stop_outcome_message(STOP_RESUMED, &copied)
             .is_some_and(|message| message.starts_with("スリープから復帰")));
-        assert_eq!(stop_outcome_message(STOP_LOCKED, &cancelled), None);
+        // A cancel caused by the lock is said with it; one by the user keeps its own.
+        assert!(stop_outcome_message(STOP_LOCKED, &cancelled)
+            .is_some_and(|message| message.contains("クリップボードにコピー")));
+        assert!(
+            stop_outcome_message(STOP_RESUMED, &DeliveryOutcome::Cancelled)
+                .is_some_and(|message| message.contains("直前の結果は保持"))
+        );
+        assert_eq!(
+            stop_outcome_message(STOP_GAP, &DeliveryOutcome::Cancelled),
+            None
+        );
+        // Another text on the clipboard: never "paste it" (C2-06).
+        let changed = DeliveryOutcome::CopiedOnly(CopiedReason::ClipboardChanged);
+        for note in [STOP_MAX_DURATION, STOP_GAP, STOP_LOCKED, STOP_RESUMED] {
+            assert!(stop_outcome_message(note, &changed)
+                .is_some_and(|message| !message.contains("Ctrl+V")
+                    && message.contains("今回の結果ではありません")));
+        }
     }
 
     #[test]
@@ -3510,6 +3907,30 @@ mod tests {
             // Only the chosen service was asked, although it was slower than `after`.
             assert_eq!(draft.result.unwrap(), "lunaの文");
             assert!(reports.iter().all(|report| !report.fallback));
+        }
+
+        #[test]
+        fn a_cancel_before_the_draft_sends_nothing() {
+            // Every service, the comparison and the local AI alike (review 2026-12-09, C2-03).
+            for provider in ["openai", "anthropic", "compare", "local"] {
+                let polish = crate::settings::PolishSettings {
+                    provider: provider.into(),
+                    ..Default::default()
+                };
+                let mut reports = Vec::new();
+                let draft = draft_text(
+                    &polish,
+                    "元の文",
+                    &crate::polish::Context::default(),
+                    &std::sync::atomic::AtomicBool::new(true),
+                    &mut reports,
+                );
+                assert!(matches!(
+                    draft,
+                    Err(DraftError::Local(crate::polish::PolishError::Empty))
+                ));
+                assert!(reports.is_empty());
+            }
         }
 
         #[test]
@@ -3625,11 +4046,14 @@ mod tests {
             &coordinator.session
         ));
         assert!(!is_urgent(&PipelineCommand::Cancel, &coordinator.session));
+        // A stop from the lock screen never acts while idle: it would start a recording.
+        assert!(!is_urgent(&PipelineCommand::LockStop, &coordinator.session));
         let Action::StartCapture(id) = coordinator.on_f8(None) else {
             panic!("no recording")
         };
         coordinator.capture_started(id);
         assert!(matches!(coordinator.session, SessionState::Recording(_)));
+        assert!(is_urgent(&PipelineCommand::LockStop, &coordinator.session));
         for event in [
             HotkeyEvent::Record,
             HotkeyEvent::Polish,
@@ -3657,6 +4081,7 @@ mod tests {
             &hotkey(HotkeyEvent::Record),
             &coordinator.session
         ));
+        assert!(!is_urgent(&PipelineCommand::LockStop, &coordinator.session));
         assert!(is_urgent(&PipelineCommand::Cancel, &coordinator.session));
     }
 

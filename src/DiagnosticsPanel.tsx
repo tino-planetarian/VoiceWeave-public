@@ -41,12 +41,14 @@ export type DiagnosticsSnapshot = {
     loudness?: Loudness | null;
     cloud_fallback?: string | null;
     cloud_model?: string | null;
+    cloud_attempts?: CloudTrace[] | null;
+    local_used?: boolean | null;
   } | null;
   last_empty?: { attempt: number; loudness: Loudness | null; startup_xruns: number | null } | null;
   last_error: FailureReport | null;
   recent_errors?: Array<{ at: number; earlier_run: boolean; report: FailureReport }>;
   recent_slow?: SlowRecord[];
-  history_problem?: "unreadable" | "not_saved" | null;
+  history_problem?: "unreadable" | "not_set_aside" | "newer" | "locked" | "not_saved" | null;
   gaps?: GapStats;
   summary?: {
     attempts: number;
@@ -69,6 +71,7 @@ type FailureReport = {
   backend_kind: string | null;
   fault_position?: { callback: number; audio_ms: number; xruns: number } | null;
   memory?: MemoryState | null;
+  cloud_fallback?: string | null; cloud_attempts?: CloudTrace[] | null;
   gpu?: GpuMemory | null;
 };
 type SlowRecord = {
@@ -77,6 +80,7 @@ type SlowRecord = {
   path: keyof typeof pathLabels | null; fallback_reason: keyof typeof reasonLabels | null;
   memory: MemoryState | null; gpu: GpuMemory | null; local_ai?: boolean;
   retry_ms?: number | null; polish_ms?: number | null; punctuation_ms?: number | null;
+  cloud_fallback?: string | null; local_used?: boolean | null; cloud_attempts?: CloudTrace[] | null;
 };
 type GapBand = { recordings: number; start_gaps: number; mid_gaps: number; start_failures?: number; other_faults?: number };
 // faults_since: when start-up failures and other faults began to be counted (0: not yet).
@@ -89,10 +93,17 @@ function errorLine(record: { at: number; earlier_run: boolean; report: FailureRe
   const { report } = record;
   const position = report.fault_position ? ` · 録音開始から ${(report.fault_position.audio_ms / 1000).toFixed(2)} 秒` : "";
   const memory = report.memory ? ` · メモリ ${report.memory.load_percent}%（仮想 ${report.memory.commit_percent}%）` : "";
-  return `${when(record.at)}${runLabel(record.earlier_run)} 試行 ${report.attempt}: ${stageLabels[report.stage] ?? report.stage} / ${report.code}${report.backend_kind ? ` / ${report.backend_kind}` : ""}${position}${memory}`;
+  const cloud = [
+    report.cloud_fallback ? `クラウドで認識できず（${cloudFallbackLabels[report.cloud_fallback] ?? report.cloud_fallback}）` : null,
+    ...(report.cloud_attempts ?? []).map((trace, index) => `クラウドの通信 ${index + 1}: ${cloudAttemptLine(trace)}`),
+  ].filter(Boolean).map((part) => ` · ${part}`).join("");
+  return `${when(record.at)}${runLabel(record.earlier_run)} 試行 ${report.attempt}: ${stageLabels[report.stage] ?? report.stage} / ${report.code}${report.backend_kind ? ` / ${report.backend_kind}` : ""}${position}${memory}${cloud}`;
 }
 const historyProblemLabels = {
-  unreadable: "前回までの診断履歴を読み込めませんでした。元のファイルは diagnostics-history.broken.json として残し、今回は空の履歴から始めています",
+  unreadable: "前回までの診断履歴が壊れていて読み込めませんでした。元のファイルは diagnostics-history.broken-（数字）.json として同じフォルダーに残し、今回は空の履歴から始めています",
+  not_set_aside: "前回までの診断履歴が壊れていて読み込めず、別の名前にもできませんでした。元のファイルはそのまま残し、今回の記録は保存しません",
+  newer: "診断履歴は新しい版のアプリが書いたもので、読み込めませんでした。そのまま残し、今回の記録は保存しません",
+  locked: "診断履歴を今は読み込めませんでした（ほかのプログラムが使用中など）。そのまま残し、今回の記録は保存しません",
   not_saved: "診断履歴を保存できませんでした。最近の記録は、起動し直すと残りません",
 } as const;
 function slowLine(record: SlowRecord) {
@@ -106,6 +117,10 @@ function slowLine(record: SlowRecord) {
   if (record.punctuation_ms != null) parts.push(`句読点 ${seconds(record.punctuation_ms)}`);
   if (record.polish_ms != null) parts.push(`整形 ${seconds(record.polish_ms)}`);
   if (record.local_ai) parts.push("PC内のAIを使う設定");
+  if (record.cloud_fallback) parts.push(`クラウドで認識できず（${cloudFallbackLabels[record.cloud_fallback] ?? record.cloud_fallback}）`);
+  const localUsed = localUsedLine(record.local_used);
+  if (localUsed) parts.push(localUsed);
+  (record.cloud_attempts ?? []).forEach((trace, index) => parts.push(`クラウドの通信 ${index + 1}: ${cloudAttemptLine(trace)}`));
   return parts.join(" · ");
 }
 // Gaps in the middle, warnings at the start, too many gaps at the start and other
@@ -141,6 +156,35 @@ const cloudFallbackLabels: Record<string, string> = {
   no_key: "APIキー未登録", unreachable: "接続できない", timeout: "応答が遅い", unauthorized: "APIキーが無効",
   limited: "利用上限", rejected: "要求を受け付けない", bad_response: "応答を読めない", empty: "応答が空",
 };
+type CloudTrace = {
+  model: string; send_ms: number | null; wait_ms: number | null; read_ms: number | null;
+  status: number | null; stopped_in: "open" | "send" | "wait" | "read" | null;
+  error_code: number | null; abandoned: boolean;
+  open_ms?: number | null; marks?: Partial<Record<keyof typeof markLabels, number | null>> | null;
+};
+// Points inside the send step, in the order WinHTTP passes them.
+const markLabels = {
+  proxy_ms: "プロキシ検出", resolving_ms: "名前解決開始", resolved_ms: "名前解決済み", connecting_ms: "接続開始",
+  connected_ms: "接続済み", sending_ms: "送信開始", sent_ms: "送信完了",
+} as const;
+function marksLine(marks: CloudTrace["marks"]) {
+  if (!marks) return "";
+  const seen = (Object.keys(markLabels) as (keyof typeof markLabels)[])
+    .filter((key) => marks[key] != null)
+    .map((key) => `${markLabels[key]} ${seconds(marks[key])}`);
+  return seen.length ? `［送信の内訳: ${seen.join(" → ")}］` : "";
+}
+const cloudStepLabels: Record<string, string> = { open: "準備", send: "接続・送信", wait: "返事待ち", read: "受信" };
+// Times only: where a slow or failed cloud request stopped (2026-12-09).
+function cloudAttemptLine(trace: CloudTrace) {
+  const parts = [`接続・送信 ${seconds(trace.send_ms)}`, `返事待ち ${seconds(trace.wait_ms)}`, `受信 ${seconds(trace.read_ms)}`];
+  if (trace.status != null) parts.push(`応答 ${trace.status}`);
+  const stop = trace.stopped_in ? `（${cloudStepLabels[trace.stopped_in]}で${trace.abandoned ? "止まったまま" : "失敗"}${trace.error_code != null ? ` · エラー ${trace.error_code}` : ""}）` : "";
+  return parts.join(" · ") + stop + marksLine(trace.marks);
+}
+function localUsedLine(used: boolean | null | undefined) {
+  return used == null ? null : used ? "このPCでも同時に認識し、その結果を使用" : "このPCでも同時に認識（クラウドの結果を使用）";
+}
 type Loudness = { peak_db: number; voiced_ms: number; audio_ms: number };
 function loudnessLine(loudness: Loudness) {
   const verdict = loudness.peak_db <= -50 ? "（ほぼ無音: マイクの選択・音量・ミュートを確認）"
@@ -271,6 +315,9 @@ export function diagnosticsText(snapshot: DiagnosticsSnapshot | null): string {
     if (latest.recovery) lines.push(recoveryLabels[latest.recovery]);
     if (latest.device) lines.push(`認識に使った装置: ${latest.device === "cloud" ? "クラウド" : latest.device === "cuda" ? "GPU" : "CPU"}`);
     if (latest.cloud_fallback) lines.push(`クラウドで認識できず（${cloudFallbackLabels[latest.cloud_fallback] ?? latest.cloud_fallback}）、PCで認識`);
+    const localUsed = localUsedLine(latest.local_used);
+    if (localUsed) lines.push(localUsed);
+    (latest.cloud_attempts ?? []).forEach((trace, index) => lines.push(`クラウドの通信 ${index + 1}: ${cloudAttemptLine(trace)}`));
     if (latest.gpu) lines.push(`録音中のGPUメモリ: ${gpuLine(latest.gpu)}`);
     lines.push(...memoryLines(latest));
     // The model's name is not copied: it comes from the settings (review 2026-12, N-10).
@@ -281,7 +328,8 @@ export function diagnosticsText(snapshot: DiagnosticsSnapshot | null): string {
     if (latest.tentative_previews) lines.push(`仮の表示: ${latest.tentative_previews} 回 / 最も遅い回 ${seconds(latest.tentative_max_ms)}`);
     if (latest.punctuation) lines.push(`AIによる句読点: ${latest.punctuation === "drafted" ? "使用" : polishLabels[latest.punctuation]}`);
     if (latest.polish) lines.push(`整形モード: ${polishLabels[latest.polish]}`);
-    for (const draft of latest.cloud_drafts ?? []) lines.push(`外部AI ${service(draft.service)} ${draft.model}: ${draft.ok ? seconds(draft.ms) : `失敗（${seconds(draft.ms)}）`}`);
+    // The service only: the model is a name typed in the settings (review 2026-12-09, C2-10).
+    for (const draft of latest.cloud_drafts ?? []) lines.push(`外部AI ${service(draft.service)}${draft.fallback ? "（遅いため頼み直し）" : ""}: ${draft.ok ? seconds(draft.ms) : `失敗（${seconds(draft.ms)}）`}`);
     if (latest.recognition_path && !isParakeet(latest.model)) lines.push(`処理方式: ${pathLabels[latest.recognition_path]}${latest.fallback_reason ? `（${reasonLabels[latest.fallback_reason]}）` : ""}`);
     lines.push(`停止要求から処理完了まで: ${seconds(latest.timings.stop_to_complete_ms)}`);
     for (const [key, label] of rows) if (key !== "retry_ms" || latest.timings.retry_ms != null) lines.push(`  ${label}: ${seconds(latest.timings[key])}`);
@@ -384,6 +432,8 @@ export function DiagnosticsPanel({ snapshot }: { snapshot: DiagnosticsSnapshot |
       {latest.recovery && <p className="detail">{recoveryLabels[latest.recovery]}</p>}
       {latest.device && <p className="detail">認識に使った装置: {latest.device === "cloud" ? `クラウド（Groq${latest.cloud_model ? ` · ${latest.cloud_model}` : ""}）` : latest.device === "cuda" ? "GPU" : "CPU（GPUを使えず、認識が遅くなります）"}</p>}
       {latest.cloud_fallback && <p className="detail">クラウドで認識できず（{cloudFallbackLabels[latest.cloud_fallback] ?? latest.cloud_fallback}）、このPCで認識しました</p>}
+      {localUsedLine(latest.local_used) && <p className="detail">{localUsedLine(latest.local_used)}</p>}
+      {(latest.cloud_attempts ?? []).map((trace, index) => <p className="detail" key={`cloud-${index}`}>クラウドの通信 {index + 1}: {cloudAttemptLine(trace)}</p>)}
       {latest.gpu && <p className="detail">録音中のGPUメモリ: {gpuLine(latest.gpu)}</p>}
       {memoryLines(latest).map((line) => <p className="detail" key={line.slice(0, 8)}>{line}</p>)}
       {latest.local_model && <p className="detail">PC内のAI（Ollama）: {latest.local_model} を使う設定（GPUのメモリを認識と分け合います）</p>}

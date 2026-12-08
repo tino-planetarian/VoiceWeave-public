@@ -84,9 +84,15 @@ def check_destination(destination: Path) -> None:
         sys.exit("The destination must not be a drive root.")
     if not (destination / ".git").is_dir():
         sys.exit("The destination must be the public repository's folder (no .git found).")
-    remotes = git(destination, "remote", "-v").decode("utf-8")
-    if PUBLIC_REMOTE not in remotes:
-        sys.exit(f"The destination's remote is not {PUBLIC_REMOTE}.")
+    # The repository name exactly, not a part of a longer one (review 2026-12-09, C2-08).
+    urls = [
+        line.split()[1]
+        for line in git(destination, "remote", "-v").decode("utf-8").splitlines()
+        if len(line.split()) >= 2
+    ]
+    exact = re.compile(r"[:/][^/\s]+/" + re.escape(PUBLIC_REMOTE) + r"(?:\.git)?/?$", re.IGNORECASE)
+    if not urls or not all(exact.search(url) for url in urls):
+        sys.exit(f"The destination's remotes are not all {PUBLIC_REMOTE}.")
     if git(destination, "status", "--porcelain").strip():
         sys.exit("The public repository has uncommitted changes. Bring them in here first.")
 
@@ -123,8 +129,9 @@ def forbidden_patterns() -> list[tuple[str, re.Pattern]]:
         patterns.append(("the author's email address", re.compile(re.escape(email.encode("utf-8")), re.IGNORECASE)))
     for folder in (str(ROOT), ROOT.as_posix(), ROOT.parent.name):
         patterns.append(("a development folder", re.compile(re.escape(folder.encode("utf-8")), re.IGNORECASE)))
-    name = os.environ.get("USERNAME", "")
-    if len(name) >= 3:
+    profile = os.environ.get("USERPROFILE", "")
+    names = {os.environ.get("USERNAME", ""), Path(profile).name if profile else ""}
+    for name in sorted(name for name in names if len(name) >= 3):
         for separator in (rb"\\", rb"/"):
             patterns.append((
                 "the Windows user name",
@@ -160,7 +167,9 @@ def main() -> None:
         print("\n".join("  " + line for line in direct))
         sys.exit("Bring them in here first, then run again with --public-merged.")
 
-    tracked = git_lines(ROOT, "ls-tree", "-r", "--name-only", "-z", "HEAD")
+    # One commit for the whole export, even if HEAD moves while it runs (C2-08).
+    head = git(ROOT, "rev-parse", "HEAD").decode("utf-8").strip()
+    tracked = git_lines(ROOT, "ls-tree", "-r", "--name-only", "-z", head)
     chosen = {target_name(path): path for path in tracked if published(path)}
     chosen.update({target_name(path): path for path in tracked if path.startswith("public/")})
     before = set(git_lines(destination, "ls-files", "-z"))
@@ -175,7 +184,7 @@ def main() -> None:
         for name, path in chosen.items():
             target = staging / name
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(git(ROOT, "show", f"HEAD:{path}"))
+            target.write_bytes(git(ROOT, "show", f"{head}:{path}"))
         problems = scan(staging)
         if problems:
             print("\n".join("  " + problem for problem in problems))
@@ -188,7 +197,7 @@ def main() -> None:
             target = destination / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(staging / name, target)
-    print(f"{len(chosen)} files written to {destination} ({len(new)} new).")
+    print(f"{len(chosen)} files of {head[:7]} written to {destination} ({len(new)} new).")
 
 
 if __name__ == "__main__":

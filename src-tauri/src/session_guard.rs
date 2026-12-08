@@ -92,7 +92,9 @@ pub fn start(app: AppHandle, pipeline: PipelineSender) {
             let now = clocks();
             let slept = slept_between(last, now);
             last = now;
-            if let Some(reason) = watch.observe(!input_desktop_available(), slept) {
+            let locked = !input_desktop_available();
+            crate::pipeline::set_screen_locked(locked);
+            if let Some(reason) = watch.observe(locked, slept) {
                 pipeline.keep_after_lock(&app, reason == Reason::Resumed);
             }
         }

@@ -37,6 +37,8 @@ pub struct CaptureDiagnostics {
     pub stream_error: Option<String>,
     pub stream_error_kind: Option<BackendKind>,
     pub fault_position: Option<(usize, u64, usize)>,
+    /// The first fatal error was one gap too many at the start (see audio.rs).
+    pub failed_at_start: bool,
     pub timings: CaptureStopTimings,
 }
 
@@ -212,6 +214,7 @@ fn finish(
     let stream_error = capture.capture_error();
     let stream_error_kind = capture.capture_error_kind();
     let fault_position = capture.fault_position();
+    let failed_at_start = capture.failed_at_start();
     let (result, timings) = capture.stop_measured();
     let diagnostics = CaptureDiagnostics {
         callbacks,
@@ -220,6 +223,7 @@ fn finish(
         stream_error,
         stream_error_kind,
         fault_position,
+        failed_at_start,
         timings,
     };
     let result = result.and_then(|audio| {

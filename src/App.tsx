@@ -80,6 +80,7 @@ function App() {
   // The latest of both, for event handlers registered once.
   const editing = useRef<{ settings: Settings | null; saved: Settings | null }>({ settings: null, saved: null });
   editing.current = { settings, saved };
+  const reloads = useRef(0);
   const savedShortcuts = saved?.shortcuts ?? null;
   const unsaved = settings !== null && saved !== null && JSON.stringify(settings) !== JSON.stringify(saved);
   const [tab, setTab] = useState<Tab>("basic");
@@ -182,21 +183,32 @@ function App() {
 
   /// Take settings saved elsewhere without dropping the edits on screen: settings changed
   /// only elsewhere come in, the screen's edits stay (review 2026-12, N-04/G-14).
-  function bringIn(latest: Settings): { edited: boolean; conflicts: number } {
-    const { settings: mine, saved: base } = editing.current;
+  /// `adjust` applies a change made outside the edit form (the mode switch) to both the
+  /// screen and its starting point, so it is not taken for an edit on screen.
+  function bringIn(latest: Settings, adjust: (value: Settings) => Settings = (value) => value): { edited: boolean; conflicts: number } {
+    const { settings: current, saved: start } = editing.current;
+    const mine = current && adjust(current);
+    const base = start && adjust(start);
     setSaved(latest);
+    editing.current = { settings: current, saved: latest };
     if (!mine || !base || sameValue({ ...mine, revision: 0 }, { ...base, revision: 0 })) {
       setSettings(latest);
+      editing.current = { settings: latest, saved: latest };
       return { edited: false, conflicts: 0 };
     }
     const merged = mergeSettings(base, mine, latest);
     setSettings(merged.value);
+    editing.current = { settings: merged.value, saved: latest };
     return { edited: true, conflicts: merged.conflicts.length };
   }
 
   async function reloadSettings() {
+    const ticket = ++reloads.current;
     try {
       const response = await invoke<SettingsResponse>("get_settings");
+      // A slower answer to an earlier reload never replaces a newer one (review
+      // 2026-12-09, C2-09).
+      if (ticket !== reloads.current) return;
       const { edited, conflicts } = bringIn(response.settings);
       if (edited) {
         setNotice(conflicts
@@ -248,16 +260,28 @@ function App() {
   async function switchMode(mode: RecognitionModeValue) {
     if (!saved || !settings) return;
     setSettingsBusy(true);
+    const withMode = (value: Settings): Settings => ({ ...value, recognition: { ...value.recognition, mode } });
+    const save = (from: Settings) => invoke<Settings>("save_settings", {
+      settings: withMode(from),
+      expectedRevision: from.revision,
+    });
     try {
-      const result = await invoke<Settings>("save_settings", {
-        settings: { ...saved, recognition: { ...saved.recognition, mode } },
-        expectedRevision: saved.revision,
-      });
-      setSaved(result);
-      setSettings({ ...settings, revision: result.revision, recognition: { ...settings.recognition, mode } });
+      let result: Settings;
+      try {
+        result = await save(saved);
+      } catch {
+        // Saved elsewhere meanwhile (the memory question, say): switch the file as it is
+        // now, once (review 2026-12-09, A2-06).
+        result = await save((await invoke<SettingsResponse>("get_settings")).settings);
+      }
+      // Through the same merge as other saves: edits on screen stay, the mode switches.
+      bringIn(result, withMode);
       setNotice(mode === "cloud" ? "「クラウドで認識」に切り替えました" : "「PC内で認識」に切り替えました");
     } catch (error) {
       setNotice(`切り替えできません: ${String(error)}`);
+      try {
+        bringIn((await invoke<SettingsResponse>("get_settings")).settings);
+      } catch { /* the next save will report it */ }
     } finally {
       setSettingsBusy(false);
     }

@@ -166,7 +166,7 @@ export function PolishPanel({ value, disabled, clash, registered, onChange, onCa
           onChange={(event) => onChange({ ...value, compose_clipboard: event.target.checked })} />
         コピーした文章（返信したいメールなど）を参考にする
       </label>
-      {(value.compose_clipboard ?? true) && <p className="detail">作文モードの録音を始めたときにクリップボードの文章（6,000字まで）を読み、AIへ一緒に送ります。前回このアプリが入力した文章や、パスワード・キーのような短い英数字は使いません。秘密の情報をコピーしたままにしないでください。</p>}
+      {(value.compose_clipboard ?? true) && <p className="detail">作文モードの録音を始めたときにクリップボードの文章（6,000字まで）を読み、AIへ一緒に送ります。前回このアプリが入力した文章、アプリを起動する前からクリップボードにあった文章（使うときはコピーし直します）、パスワード・キーのような短い英数字は使いません。この設定をオフにすると、直前の文章を直すときも参考の文章は送りません。秘密の情報をコピーしたままにしないでください。</p>}
     </fieldset>
 
     <div className="setup-item">

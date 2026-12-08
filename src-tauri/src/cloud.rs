@@ -7,13 +7,19 @@
 //!
 //! HTTPS goes through Windows' own WinHTTP (system TLS and proxy settings), and the API
 //! keys are kept in the Windows Credential Manager, never in the settings file or logs.
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WinHttpSetTimeouts, INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-    WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+    WinHttpSetOption, WinHttpSetStatusCallback, WinHttpSetTimeouts, INTERNET_DEFAULT_HTTPS_PORT,
+    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS,
+    WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER, WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER,
+    WINHTTP_CALLBACK_STATUS_DETECTING_PROXY, WINHTTP_CALLBACK_STATUS_NAME_RESOLVED,
+    WINHTTP_CALLBACK_STATUS_REQUEST_SENT, WINHTTP_CALLBACK_STATUS_RESOLVING_NAME,
+    WINHTTP_CALLBACK_STATUS_SENDING_REQUEST, WINHTTP_FLAG_SECURE,
+    WINHTTP_OPTION_IPV6_FAST_FALLBACK, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
 };
 use windows_sys::Win32::Security::Credentials::{
     CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE,
@@ -74,7 +80,7 @@ impl Provider {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CloudError {
     /// No API key saved for this service.
@@ -216,6 +222,173 @@ impl Drop for Handle {
     }
 }
 
+/// The steps of one HTTPS request, as the diagnostics name them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Step {
+    /// Opening WinHTTP and the request (no network yet).
+    Open,
+    /// Proxy detection, name lookup, connecting, TLS and the upload (WinHttpSendRequest).
+    Send,
+    /// Waiting for the service to start answering (WinHttpReceiveResponse).
+    Wait,
+    /// Reading the answer.
+    Read,
+}
+
+/// One cloud recognition request, for the diagnostics: the model, how long each step took
+/// and where it failed. Times, status and WinHTTP error numbers only, never the audio,
+/// the text or the key. A stalled request took 65 s for 7 s of speech with nothing to say
+/// where (2026-12-09); this tells the steps apart.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct CloudTrace {
+    pub model: String,
+    pub send_ms: Option<u64>,
+    pub wait_ms: Option<u64>,
+    pub read_ms: Option<u64>,
+    /// Opening WinHTTP and the request, before the send step.
+    pub open_ms: Option<u64>,
+    /// Inside the send step: when each part began or ended, in ms from its start
+    /// (WinHTTP's status notifications). The last one seen says where a stalled send was.
+    pub marks: SendMarks,
+    /// The HTTP status of the answer.
+    pub status: Option<u32>,
+    /// The step that failed, or was still running when the app stopped waiting.
+    pub stopped_in: Option<Step>,
+    /// WinHTTP's error number for that failure (12002: timed out, 12007: name not found,
+    /// 12029: could not connect, 12030: connection lost...).
+    pub error_code: Option<u32>,
+    /// The app stopped waiting before the request ended (it was too slow).
+    pub abandoned: bool,
+    #[serde(skip)]
+    current: Option<(Step, Instant)>,
+}
+
+/// Points in the send step, in ms from its start (None: not reached or not reported).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SendMarks {
+    /// Looking for a proxy (automatic proxy detection).
+    pub proxy_ms: Option<u64>,
+    pub resolving_ms: Option<u64>,
+    pub resolved_ms: Option<u64>,
+    pub connecting_ms: Option<u64>,
+    /// Connected (TCP); the TLS handshake follows, then the request is sent.
+    pub connected_ms: Option<u64>,
+    pub sending_ms: Option<u64>,
+    pub sent_ms: Option<u64>,
+}
+
+impl SendMarks {
+    /// Keeps the first time each point is reported.
+    fn note(&mut self, status: u32, ms: u64) {
+        let slot = match status {
+            WINHTTP_CALLBACK_STATUS_DETECTING_PROXY => &mut self.proxy_ms,
+            WINHTTP_CALLBACK_STATUS_RESOLVING_NAME => &mut self.resolving_ms,
+            WINHTTP_CALLBACK_STATUS_NAME_RESOLVED => &mut self.resolved_ms,
+            WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER => &mut self.connecting_ms,
+            WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER => &mut self.connected_ms,
+            WINHTTP_CALLBACK_STATUS_SENDING_REQUEST => &mut self.sending_ms,
+            WINHTTP_CALLBACK_STATUS_REQUEST_SENT => &mut self.sent_ms,
+            _ => return,
+        };
+        slot.get_or_insert(ms);
+    }
+}
+
+/// What WinHTTP's status callback writes to: lives in `https_traced` for as long as the
+/// request handle (which it outlives).
+struct Notes<'a> {
+    trace: &'a Mutex<CloudTrace>,
+    started: Instant,
+}
+
+/// WinHTTP calls this on the sending thread (synchronous requests). Only the points kept
+/// in `SendMarks` are read; the context is not touched for any other status (such as the
+/// handle closing).
+unsafe extern "system" fn on_status(
+    _handle: *mut core::ffi::c_void,
+    context: usize,
+    status: u32,
+    _info: *mut core::ffi::c_void,
+    _length: u32,
+) {
+    if context == 0
+        || !matches!(
+            status,
+            WINHTTP_CALLBACK_STATUS_DETECTING_PROXY
+                | WINHTTP_CALLBACK_STATUS_RESOLVING_NAME
+                | WINHTTP_CALLBACK_STATUS_NAME_RESOLVED
+                | WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER
+                | WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER
+                | WINHTTP_CALLBACK_STATUS_SENDING_REQUEST
+                | WINHTTP_CALLBACK_STATUS_REQUEST_SENT
+        )
+    {
+        return;
+    }
+    let notes = unsafe { &*(context as *const Notes) };
+    let ms = notes.started.elapsed().as_millis() as u64;
+    if let Ok(mut trace) = notes.trace.lock() {
+        trace.marks.note(status, ms);
+    }
+}
+
+impl CloudTrace {
+    fn begin(&mut self, step: Step) {
+        self.current = Some((step, Instant::now()));
+    }
+
+    /// The running step took this long (also for one still running when abandoned).
+    fn end(&mut self) {
+        if let Some((step, started)) = self.current.take() {
+            let ms = Some(started.elapsed().as_millis() as u64);
+            match step {
+                Step::Open => self.open_ms = ms,
+                Step::Send => self.send_ms = ms,
+                Step::Wait => self.wait_ms = ms,
+                Step::Read => self.read_ms = ms,
+            }
+        }
+    }
+
+    fn failed(&mut self, code: u32) {
+        self.stopped_in = self.current.map(|(step, _)| step);
+        self.error_code = (code != 0).then_some(code);
+        self.end();
+    }
+
+    /// The app stopped waiting: record the step it was still in and how long so far.
+    pub fn abandon(&mut self) {
+        if self.current.is_some() {
+            self.stopped_in = self.current.map(|(step, _)| step);
+            self.end();
+            self.abandoned = true;
+        }
+    }
+}
+
+/// Records the steps into a trace, if there is one.
+struct Tracker<'a>(Option<&'a Mutex<CloudTrace>>);
+
+impl Tracker<'_> {
+    fn with(&self, change: impl FnOnce(&mut CloudTrace)) {
+        if let Some(trace) = self.0 {
+            if let Ok(mut trace) = trace.lock() {
+                change(&mut trace);
+            }
+        }
+    }
+
+    fn step(&self, step: Step) {
+        self.with(|trace| {
+            trace.end();
+            trace.begin(step);
+        });
+    }
+}
+
 /// One HTTPS request to `host`. Returns the status code and body.
 fn https(
     host: &str,
@@ -225,15 +398,36 @@ fn https(
     body: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<(u32, Vec<u8>), CloudError> {
+    https_traced(host, method, path, headers, body, timeout, None)
+}
+
+fn https_traced(
+    host: &str,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    timeout: Duration,
+    trace: Option<&Mutex<CloudTrace>>,
+) -> Result<(u32, Vec<u8>), CloudError> {
     const ERROR_WINHTTP_TIMEOUT: u32 = 12002;
+    let tracker = Tracker(trace);
     let fail = || {
-        if unsafe { GetLastError() } == ERROR_WINHTTP_TIMEOUT {
+        let code = unsafe { GetLastError() };
+        tracker.with(|trace| trace.failed(code));
+        if code == ERROR_WINHTTP_TIMEOUT {
             CloudError::Timeout
         } else {
             CloudError::Unreachable
         }
     };
     let millis = timeout.as_millis().min(i32::MAX as u128) as i32;
+    tracker.step(Step::Open);
+    // Declared before the handles, so it is dropped after them.
+    let mut notes = trace.map(|trace| Notes {
+        trace,
+        started: Instant::now(),
+    });
     unsafe {
         let session = Handle(WinHttpOpen(
             wide("VoiceWeave").as_ptr(),
@@ -243,8 +437,20 @@ fn https(
             0,
         ));
         if session.0.is_null() {
-            return Err(CloudError::Unreachable);
+            return Err(fail());
         }
+        // Try IPv4 alongside IPv6 instead of waiting out an IPv6 address that does not
+        // answer: on this PC's network Groq's IPv6 addresses never connected while IPv4 took
+        // 0.02 s, and WinHTTP, trying IPv6 first now and then, waited out the whole limit
+        // (2 of 15 requests, 20 s each; 2026-12-09). Browsers and curl race the two the same
+        // way. Windows versions without the option keep the old behavior.
+        let enable: u32 = 1;
+        WinHttpSetOption(
+            session.0,
+            WINHTTP_OPTION_IPV6_FAST_FALLBACK,
+            &enable as *const u32 as *const core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
         WinHttpSetTimeouts(session.0, millis, millis, millis, millis);
         let connection = Handle(WinHttpConnect(
             session.0,
@@ -276,6 +482,20 @@ fn https(
             Some(body) => (body.as_ptr() as *const core::ffi::c_void, body.len() as u32),
             None => (std::ptr::null(), 0),
         };
+        tracker.step(Step::Send);
+        let context = match notes.as_mut() {
+            Some(notes) => {
+                notes.started = Instant::now();
+                WinHttpSetStatusCallback(
+                    request.0,
+                    Some(on_status),
+                    WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS,
+                    0,
+                );
+                notes as *const Notes as usize
+            }
+            None => 0,
+        };
         if WinHttpSendRequest(
             request.0,
             header_wide.as_ptr(),
@@ -283,12 +503,16 @@ fn https(
             data,
             length,
             length,
-            0,
+            context,
         ) == 0
-            || WinHttpReceiveResponse(request.0, std::ptr::null_mut()) == 0
         {
             return Err(fail());
         }
+        tracker.step(Step::Wait);
+        if WinHttpReceiveResponse(request.0, std::ptr::null_mut()) == 0 {
+            return Err(fail());
+        }
+        tracker.step(Step::Read);
         let mut status: u32 = 0;
         let mut size = std::mem::size_of::<u32>() as u32;
         if WinHttpQueryHeaders(
@@ -300,8 +524,10 @@ fn https(
             std::ptr::null_mut(),
         ) == 0
         {
+            tracker.with(|trace| trace.failed(0));
             return Err(CloudError::BadResponse);
         }
+        tracker.with(|trace| trace.status = Some(status));
         let mut out = Vec::new();
         loop {
             let mut available: u32 = 0;
@@ -325,9 +551,11 @@ fn https(
             }
             out.truncate(start + read as usize);
             if out.len() > 4 * 1024 * 1024 {
+                tracker.with(|trace| trace.failed(0));
                 return Err(CloudError::BadResponse);
             }
         }
+        tracker.with(CloudTrace::end);
         Ok((status, out))
     }
 }
@@ -460,14 +688,19 @@ pub fn complete(
     completion_text(provider, &value)
 }
 
-/// The answer's text. An answer cut off at the output limit is refused (as an unreadable
-/// response): used as it is, a draft missing its end would be typed as if it were whole.
+/// The answer's text. Only an answer that says it ended normally is used: one cut off at
+/// the output limit, stopped by a filter, or with no or an unknown reason is refused (as an
+/// unreadable response). Used as it is, a draft missing its end would be typed as if it
+/// were whole (review 2026-12-09, R-15).
 fn completion_text(provider: Provider, value: &serde_json::Value) -> Result<String, CloudError> {
-    let cut_off = match provider {
-        Provider::OpenAi | Provider::Groq => value["choices"][0]["finish_reason"] == "length",
-        Provider::Anthropic => value["stop_reason"] == "max_tokens",
+    let finished = match provider {
+        Provider::OpenAi | Provider::Groq => value["choices"][0]["finish_reason"] == "stop",
+        Provider::Anthropic => matches!(
+            value["stop_reason"].as_str(),
+            Some("end_turn" | "stop_sequence")
+        ),
     };
-    if cut_off {
+    if !finished {
         return Err(CloudError::BadResponse);
     }
     let text = match provider {
@@ -506,13 +739,13 @@ impl CloudError {
     /// Shown when cloud recognition failed and the PC recognizes the recording instead.
     pub fn transcribe_notice(self) -> &'static str {
         match self {
-            Self::NoKey => "GroqのAPIキーが未登録のため、このPCで認識します",
-            Self::Unreachable => "クラウドに接続できないため、このPCで認識します",
-            Self::Timeout => "クラウドの応答が遅いため、このPCで認識します",
-            Self::Unauthorized => "GroqのAPIキーが正しくないため、このPCで認識します",
-            Self::Limited => "Groqの利用上限に達したため、このPCで認識します",
+            Self::NoKey => "GroqのAPIキーが未登録のため、このPCで認識しました",
+            Self::Unreachable => "クラウドに接続できないため、このPCで認識しました",
+            Self::Timeout => "クラウドの応答が遅いため、このPCで認識しました",
+            Self::Unauthorized => "GroqのAPIキーが正しくないため、このPCで認識しました",
+            Self::Limited => "Groqの利用上限に達したため、このPCで認識しました",
             Self::Rejected | Self::BadResponse | Self::Empty => {
-                "クラウドで認識できなかったため、このPCで認識します"
+                "クラウドで認識できなかったため、このPCで認識しました"
             }
         }
     }
@@ -584,20 +817,53 @@ fn multipart(boundary: &str, fields: &[(&str, &str)], audio: &[u8]) -> Vec<u8> {
 ///
 /// `english`: the English shortcut; the audio is taken as English and the Japanese hints
 /// are not sent.
+///
+/// `traces` gets one entry per request as it goes, so a caller that stops waiting can
+/// still see where the request was.
 pub fn transcribe(
     samples: &[f32],
     hints: &[String],
     english: bool,
+    traces: &Mutex<Vec<std::sync::Arc<Mutex<CloudTrace>>>>,
 ) -> Result<(String, &'static str), CloudError> {
     let key = load_key(Provider::Groq).ok_or(CloudError::NoKey)?;
     let mut result = Err(CloudError::Rejected);
     for model in TRANSCRIBE_MODELS {
-        result = transcribe_with(&key, model, samples, hints, english).map(|text| (text, model));
+        let trace = std::sync::Arc::new(Mutex::new(CloudTrace {
+            model: model.to_owned(),
+            ..Default::default()
+        }));
+        if let Ok(mut traces) = traces.lock() {
+            traces.push(trace.clone());
+        }
+        result =
+            transcribe_with(&key, model, samples, hints, english, &trace).map(|text| (text, model));
         if result != Err(CloudError::Rejected) {
             break;
         }
     }
     result
+}
+
+/// WinHTTP's limit for each step of one request (name lookup, connecting, sending,
+/// receiving). Uploading takes longest on a slow office line: 32 KB per second of speech.
+fn step_timeout(samples: usize) -> Duration {
+    Duration::from_secs(15 + samples as u64 / 16_000 / 3)
+}
+
+/// How long the user waits for the cloud in all, before the PC recognizes the recording.
+/// WinHTTP's limits apply to each step separately (and proxy detection has none), so one
+/// stalled request took 65 s for 7 s of speech (2026-12-09); the caller stops waiting here.
+pub fn transcribe_deadline(samples: usize) -> Duration {
+    step_timeout(samples) + Duration::from_secs(3)
+}
+
+/// How long the cloud gets, from sending, when this PC has already recognized the
+/// recording: Groq's large-v3 makes fewer errors, so a usual answer (0.5–1 s for a short
+/// recording, 2026-12-09) is still taken; a slow one is not waited for. Allows the upload
+/// on a slow line (32 KB per second of speech at about 1 Mbit/s).
+pub fn cloud_grace(samples: usize) -> Duration {
+    Duration::from_millis(1_500 + samples as u64 / 16_000 * 250)
 }
 
 fn transcribe_with(
@@ -606,9 +872,9 @@ fn transcribe_with(
     samples: &[f32],
     hints: &[String],
     english: bool,
+    trace: &Mutex<CloudTrace>,
 ) -> Result<String, CloudError> {
-    // Uploading takes longest on a slow office line: 32 KB per second of speech.
-    let timeout = Duration::from_secs(15 + samples.len() as u64 / 16_000 / 3);
+    let timeout = step_timeout(samples.len());
     let boundary = format!("VoiceWeave{}", uuid::Uuid::new_v4().simple());
     let prompt = if english {
         String::new()
@@ -629,13 +895,14 @@ fn transcribe_with(
     let mut headers = auth_headers(Provider::Groq, key);
     headers.push(("Content-Type", content_type));
     let headers: Vec<(&str, &str)> = headers.iter().map(|(n, v)| (*n, v.as_str())).collect();
-    let (status, response) = https(
+    let (status, response) = https_traced(
         Provider::Groq.host(),
         "POST",
         "/openai/v1/audio/transcriptions",
         &headers,
         Some(&body),
         timeout,
+        Some(trace),
     )?;
     check_status(status)?;
     let value: serde_json::Value =
@@ -691,6 +958,69 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_whole_cloud_wait_is_bounded() {
+        assert_eq!(transcribe_deadline(7 * 16_000), Duration::from_secs(20));
+        assert_eq!(transcribe_deadline(60 * 16_000), Duration::from_secs(38));
+        assert_eq!(cloud_grace(7 * 16_000), Duration::from_millis(3_250));
+        assert!(cloud_grace(60 * 16_000) < transcribe_deadline(60 * 16_000));
+    }
+
+    /// Sends a synthetic tone (no voice) to Groq with the saved key, 15 times, and prints
+    /// each request's steps: for telling this code's stalls from the network's.
+    /// `cargo test groq_round_trips -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn groq_round_trips_from_this_code() {
+        let tone: Vec<f32> = (0..3 * 16_000)
+            .map(|i| 0.1 * (i as f32 * 2.0 * std::f32::consts::PI * 220.0 / 16_000.0).sin())
+            .collect();
+        let rounds = std::env::var("VW_ROUNDS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(15);
+        for round in 0..rounds {
+            let traces = Mutex::new(Vec::new());
+            let started = Instant::now();
+            let result = transcribe(&tone, &[], false, &traces);
+            let steps: Vec<CloudTrace> = traces
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|trace| trace.lock().unwrap().clone())
+                .collect();
+            eprintln!(
+                "{round}: {:?} in {} ms: {:?}",
+                result.map(|(_, model)| model),
+                started.elapsed().as_millis(),
+                steps
+            );
+        }
+    }
+
+    #[test]
+    fn a_trace_names_the_step_that_failed_or_stalled() {
+        let mut trace = CloudTrace::default();
+        trace.begin(Step::Send);
+        trace.end();
+        trace.begin(Step::Wait);
+        trace.failed(12002);
+        assert!(trace.send_ms.is_some() && trace.wait_ms.is_some());
+        assert_eq!(trace.stopped_in, Some(Step::Wait));
+        assert_eq!(trace.error_code, Some(12002));
+        assert!(!trace.abandoned);
+
+        let mut stalled = CloudTrace::default();
+        stalled.begin(Step::Send);
+        stalled.abandon();
+        assert_eq!(stalled.stopped_in, Some(Step::Send));
+        assert!(stalled.abandoned && stalled.send_ms.is_some());
+        // A request that had ended is left as it was.
+        let mut ended = CloudTrace::default();
+        ended.abandon();
+        assert!(!ended.abandoned && ended.stopped_in.is_none());
+    }
+
+    #[test]
     fn a_key_deletion_succeeds_only_when_the_key_is_gone() {
         assert!(deletion_result(true, 0, false).is_ok());
         // There was no key to delete.
@@ -729,6 +1059,21 @@ mod tests {
         });
         assert_eq!(
             completion_text(Provider::Anthropic, &cut),
+            Err(CloudError::BadResponse)
+        );
+        // No reason, or one not known to mean a whole answer: not used (R-15).
+        for odd in [
+            serde_json::json!({"choices": [{"message": {"content": "明日は"}}]}),
+            serde_json::json!({"choices": [{"message": {"content": "明日は"}, "finish_reason": "content_filter"}]}),
+        ] {
+            assert_eq!(
+                completion_text(Provider::OpenAi, &odd),
+                Err(CloudError::BadResponse)
+            );
+        }
+        let missing = serde_json::json!({"content": [{"type": "text", "text": "明日は"}]});
+        assert_eq!(
+            completion_text(Provider::Anthropic, &missing),
             Err(CloudError::BadResponse)
         );
         let empty = serde_json::json!({"content": [], "stop_reason": "end_turn"});

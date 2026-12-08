@@ -17,17 +17,27 @@ if ($Cores -lt 0 -or $Cores -gt [Math]::Min([Environment]::ProcessorCount, 62)) 
 
 # The screen and the program must come from the same build: build-capture-dev.ps1 writes
 # the stamp only after both succeeded (review 2026-12, N-12).
+# One hash over every file of dist (path and content), not only its entry page (review
+# 2026-12-09, C2-08). The same function is in run-capture-dev.ps1.
+function Get-DistStamp([string]$dist) {
+    $root = (Resolve-Path $dist).Path.TrimEnd('\') + '\'
+    $lines = Get-ChildItem -LiteralPath $dist -Recurse -File | Sort-Object FullName | ForEach-Object {
+        $_.FullName.Substring($root.Length).Replace('\', '/') + ' ' + (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash
+    }
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($lines -join "`n"))
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return ([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-', '') } finally { $sha.Dispose() }
+}
 $stamp = Join-Path $targetRoot 'dist-stamp.txt'
-$index = Join-Path $projectRoot 'dist\index.html'
-if (-not (Test-Path $stamp) -or -not (Test-Path $index) -or
-    (Get-Content -Raw $stamp).Trim() -ne (Get-FileHash -Algorithm SHA256 $index).Hash) {
+$dist = Join-Path $projectRoot 'dist'
+if (-not (Test-Path $stamp) -or -not (Test-Path (Join-Path $dist 'index.html')) -or
+    (Get-Content -Raw $stamp).Trim() -ne (Get-DistStamp $dist)) {
     throw 'The screen (dist) and the program are from different builds. Run scripts/build-capture-dev.ps1 again.'
 }
 
 # The debug build loads the UI from the Vite preview of dist on port 1420. A server already
 # there is used only if it is this project's preview; another program is never stopped.
-$listener = Get-NetTCPConnection -LocalPort 1420 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($listener) {
+function Assert-OurPreview($listener) {
     $owner = Get-CimInstance Win32_Process -Filter "ProcessId = $($listener.OwningProcess)" -ErrorAction SilentlyContinue
     $ours = $owner -and $owner.CommandLine -and
         $owner.CommandLine.Contains($projectRoot) -and $owner.CommandLine.Contains('preview')
@@ -35,6 +45,10 @@ if ($listener) {
         $name = if ($owner) { $owner.Name } else { 'unknown' }
         throw "Port 1420 is used by another program ($name, process $($listener.OwningProcess)), not this project's screen preview. Close it and run again."
     }
+}
+$listener = Get-NetTCPConnection -LocalPort 1420 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($listener) {
+    Assert-OurPreview $listener
 } else {
     # Minimized, not hidden: security software treats hidden PowerShell children as suspicious.
     Start-Process -WindowStyle Minimized -WorkingDirectory $projectRoot -FilePath 'npm.cmd' `
@@ -45,7 +59,10 @@ if ($listener) {
 # Wait for the port to listen (no web request from PowerShell), then a moment for Vite.
 $deadline = (Get-Date).AddSeconds(30)
 while ($true) {
-    if (Get-NetTCPConnection -LocalPort 1420 -State Listen -ErrorAction SilentlyContinue) {
+    $listener = Get-NetTCPConnection -LocalPort 1420 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($listener) {
+        # Another program may have taken the port first (C2-08).
+        Assert-OurPreview $listener
         Start-Sleep -Milliseconds 500
         break
     }

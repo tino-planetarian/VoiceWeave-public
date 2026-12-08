@@ -542,8 +542,14 @@ pub fn polish(
     let value: serde_json::Value =
         serde_json::from_slice(&body).map_err(|_| PolishError::BadResponse)?;
     // Cut off at the length limit: typed as it is, the draft would end mid-sentence
-    // (review 2026-12, G-11; the outside services were already checked).
-    if value["done_reason"] == "length" {
+    // (review 2026-12, G-11; the outside services were already checked). Any reason but a
+    // normal stop, or an answer not marked done, is refused too (2026-12-09, R-15); an
+    // older Ollama that gives no reason at all is still read.
+    if value["done"] == false
+        || value["done_reason"]
+            .as_str()
+            .is_some_and(|reason| reason != "stop")
+    {
         return Err(PolishError::BadResponse);
     }
     let content = value["message"]["content"]

@@ -87,6 +87,9 @@ struct Shared {
     /// usize::MAX until then. Positions only, never audio.
     fault_callback: AtomicUsize,
     fault_frames: AtomicUsize,
+    /// The first fatal error was one gap too many at the start (decided where it
+    /// happens, not from the last error's kind; review 2026-12-09, C2-11).
+    first_fault_at_start: AtomicBool,
     last_error: Mutex<Option<String>>,
     last_error_kind: Mutex<Option<BackendKind>>,
     overflow: AtomicBool,
@@ -345,6 +348,9 @@ fn mark_stream_error(shared: &Shared, kind: cpal::ErrorKind) {
                 shared.frame_count.load(Ordering::Acquire),
                 Ordering::Release,
             );
+            shared
+                .first_fault_at_start
+                .store(kind == cpal::ErrorKind::Xrun && starting, Ordering::Release);
         }
         if kind == cpal::ErrorKind::Xrun && !starting {
             shared.mid_xrun.store(true, Ordering::Release);
@@ -528,6 +534,7 @@ impl AudioCapture {
             xruns: AtomicUsize::new(0),
             fault_callback: AtomicUsize::new(usize::MAX),
             fault_frames: AtomicUsize::new(usize::MAX),
+            first_fault_at_start: AtomicBool::new(false),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
             overflow: AtomicBool::new(false),
@@ -616,6 +623,11 @@ impl AudioCapture {
             audio_ms,
             self.shared.xruns.load(Ordering::Acquire),
         ))
+    }
+
+    /// Whether the first fatal error was one gap too many at the start of the recording.
+    pub fn failed_at_start(&self) -> bool {
+        self.shared.first_fault_at_start.load(Ordering::Acquire)
     }
 
     pub fn capture_error_kind(&self) -> Option<BackendKind> {
@@ -766,6 +778,7 @@ mod tests {
             xruns: AtomicUsize::new(0),
             fault_callback: AtomicUsize::new(usize::MAX),
             fault_frames: AtomicUsize::new(usize::MAX),
+            first_fault_at_start: AtomicBool::new(false),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
             overflow: AtomicBool::new(false),
@@ -812,6 +825,7 @@ mod tests {
             xruns: AtomicUsize::new(0),
             fault_callback: AtomicUsize::new(usize::MAX),
             fault_frames: AtomicUsize::new(usize::MAX),
+            first_fault_at_start: AtomicBool::new(false),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
             overflow: AtomicBool::new(false),
@@ -855,6 +869,7 @@ mod tests {
             xruns: AtomicUsize::new(0),
             fault_callback: AtomicUsize::new(usize::MAX),
             fault_frames: AtomicUsize::new(usize::MAX),
+            first_fault_at_start: AtomicBool::new(false),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
             overflow: AtomicBool::new(false),
@@ -887,6 +902,7 @@ mod tests {
             xruns: AtomicUsize::new(0),
             fault_callback: AtomicUsize::new(usize::MAX),
             fault_frames: AtomicUsize::new(usize::MAX),
+            first_fault_at_start: AtomicBool::new(false),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
             overflow: AtomicBool::new(false),
@@ -914,6 +930,7 @@ mod tests {
             shared.startup_xruns.load(Ordering::Acquire),
             MAX_STARTUP_XRUNS
         );
+        assert!(shared.first_fault_at_start.load(Ordering::Acquire));
     }
 
     #[test]
@@ -933,6 +950,7 @@ mod tests {
             xruns: AtomicUsize::new(0),
             fault_callback: AtomicUsize::new(usize::MAX),
             fault_frames: AtomicUsize::new(usize::MAX),
+            first_fault_at_start: AtomicBool::new(false),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
             overflow: AtomicBool::new(false),
@@ -977,6 +995,7 @@ mod tests {
             xruns: AtomicUsize::new(0),
             fault_callback: AtomicUsize::new(usize::MAX),
             fault_frames: AtomicUsize::new(usize::MAX),
+            first_fault_at_start: AtomicBool::new(false),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
             overflow: AtomicBool::new(false),
@@ -1015,6 +1034,7 @@ mod tests {
             xruns: AtomicUsize::new(0),
             fault_callback: AtomicUsize::new(usize::MAX),
             fault_frames: AtomicUsize::new(usize::MAX),
+            first_fault_at_start: AtomicBool::new(false),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
             overflow: AtomicBool::new(false),
@@ -1065,6 +1085,7 @@ mod tests {
             xruns: AtomicUsize::new(0),
             fault_callback: AtomicUsize::new(usize::MAX),
             fault_frames: AtomicUsize::new(usize::MAX),
+            first_fault_at_start: AtomicBool::new(false),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
             overflow: AtomicBool::new(false),

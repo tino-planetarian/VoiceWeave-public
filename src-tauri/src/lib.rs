@@ -897,6 +897,8 @@ pub fn run() {
             }
         }))
         .setup(move |app| {
+            input::note_startup_clipboard();
+            ollama_install::remove_leftover(app.handle());
             if migrated {
                 // Shown in the settings window's notice area and its diagnostics tab.
                 let _ = app.handle().emit(

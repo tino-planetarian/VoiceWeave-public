@@ -126,7 +126,7 @@ test('a history that could not be read or saved is said on screen and in the cop
   const snapshot = { revision: 30, latest: null, last_error: null, history_problem: 'not_saved' };
   assert.match(render(snapshot), /診断履歴を保存できませんでした/);
   assert.match(component.diagnosticsText(snapshot), /診断履歴を保存できませんでした/);
-  assert.match(render({ ...snapshot, history_problem: 'unreadable' }), /broken\.json/);
+  assert.match(render({ ...snapshot, history_problem: 'unreadable' }), /broken-（数字）\.json/);
   assert.doesNotMatch(render({ ...snapshot, history_problem: null }), /診断履歴を/);
 });
 
@@ -136,4 +136,51 @@ test('a local model name from the settings is shown on screen but never copied',
   const text = component.diagnosticsText({ revision: 21, latest: named, last_error: null });
   assert.match(text, /PC内のAI: 使う設定/);
   assert.doesNotMatch(text, /my-private-model/);
+});
+
+test('the copied text names external AI services but not the model names typed in settings', () => {
+  const text = component.diagnosticsText({ revision: 4, latest: {
+    ...latest, cloud_drafts: [{ service: 'openai', model: 'my-private-model-x', ms: 1200, ok: true }],
+    local_model: 'my-local-model-y',
+  }, last_error: null });
+  assert.match(text, /外部AI/);
+  assert.doesNotMatch(text, /my-private-model-x|my-local-model-y/);
+});
+
+test('cloud requests show where they stopped and whether this PC stood in, times only', () => {
+  const cloudy = { ...latest, device: 'cuda', cloud_fallback: 'timeout', local_used: true, cloud_attempts: [
+    { model: 'whisper-large-v3', send_ms: 3250, wait_ms: null, read_ms: null, status: null, stopped_in: 'send', error_code: null, abandoned: true },
+  ] };
+  const snapshot = { revision: 30, latest: cloudy, last_error: null };
+  const pattern = /クラウドの通信 1: 接続・送信 3\.250 秒 · 返事待ち 未計測 · 受信 未計測（接続・送信で止まったまま）/;
+  assert.match(render(snapshot), /このPCでも同時に認識し、その結果を使用/);
+  assert.match(component.diagnosticsText(snapshot), pattern);
+  const failed = { ...cloudy, cloud_attempts: [{ ...cloudy.cloud_attempts[0], abandoned: false, error_code: 12002 }] };
+  assert.match(component.diagnosticsText({ revision: 31, latest: failed, last_error: null }), /接続・送信で失敗 · エラー 12002/);
+});
+
+test('a slow cloud recording keeps where its request stopped', () => {
+  const snapshot = { revision: 32, latest, last_error: null, recent_slow: [{
+    at: 1765000000, earlier_run: false, attempt: 5, model: 'turbo', stop_to_complete_ms: 11595, audio_ms: 6500,
+    worker_ms: 11553, path: null, fallback_reason: null, memory: null, gpu: null,
+    cloud_fallback: 'timeout', local_used: true,
+    cloud_attempts: [{ model: 'whisper-large-v3', send_ms: 0, wait_ms: 3250, read_ms: null, status: null, stopped_in: 'wait', error_code: null, abandoned: true }],
+  }] };
+  const text = component.diagnosticsText(snapshot);
+  assert.match(text, /試行 5: 11\.595 秒.*クラウドで認識できず（応答が遅い）.*その結果を使用.*返事待ちで止まったまま/);
+});
+
+test('a recording the cloud and this PC both failed keeps the cloud steps in the error list', () => {
+  const report = { attempt: 7, stage: 'worker', code: 'timeout', backend_kind: null,
+    cloud_fallback: 'unreachable',
+    cloud_attempts: [{ model: 'whisper-large-v3', send_ms: 120, wait_ms: null, read_ms: null, status: null, stopped_in: 'send', error_code: 12029, abandoned: false }] };
+  const text = component.diagnosticsText({ revision: 33, latest, last_error: report, recent_errors: [{ at: 1765000000, earlier_run: false, report }] });
+  assert.match(text, /試行 7: .*クラウドで認識できず（接続できない） · クラウドの通信 1: .*接続・送信で失敗 · エラー 12029/);
+});
+
+test('the points inside a stalled send are listed in order', () => {
+  const trace = { model: 'whisper-large-v3', send_ms: 2000, wait_ms: null, read_ms: null, status: null, stopped_in: 'send', error_code: null, abandoned: true,
+    marks: { resolving_ms: 0, resolved_ms: 5, connecting_ms: 6, connected_ms: 30 } };
+  const text = component.diagnosticsText({ revision: 34, latest: { ...latest, cloud_attempts: [trace] }, last_error: null });
+  assert.match(text, /［送信の内訳: 名前解決開始 0\.000 秒 → 名前解決済み 0\.005 秒 → 接続開始 0\.006 秒 → 接続済み 0\.030 秒］/);
 });

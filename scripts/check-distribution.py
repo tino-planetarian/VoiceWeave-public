@@ -23,10 +23,17 @@ SEVEN_ZIP = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "7-Zip" 
 def needles() -> list[tuple[str, str]]:
     """(label, text) pairs; the text itself is never printed."""
     found = []
-    name = os.environ.get("USERNAME", "")
-    if name:
+    # The profile folder's name can differ from the user name (renamed accounts, names
+    # shortened by Windows); build-installer.ps1 replaces the profile path (review
+    # 2026-12-09, A2-07/C2-08).
+    profile = os.environ.get("USERPROFILE", "")
+    names = {os.environ.get("USERNAME", ""), Path(profile).name if profile else ""} - {""}
+    for name in sorted(names):
         for separator in ("\\", "/"):
             found.append(("the Windows user name", f"Users{separator}{name}"))
+    if profile:
+        for path in {profile, Path(profile).as_posix()}:
+            found.append(("the user profile folder", path))
     for path in {str(ROOT), ROOT.as_posix()}:
         found.append(("the development folder", path))
     # Folder names that are not ordinary words (non-ASCII names, like a Japanese one).
@@ -100,7 +107,10 @@ def main() -> None:
     if problems:
         print("\n".join(problems))
         sys.exit("Found in what would be distributed. Do not publish it.")
-    print(f"{count} files checked: no user name or development folder found.")
+    print(
+        f"{count} files checked (UTF-8 and UTF-16LE text, installer unpacked one level): "
+        "no user name, profile folder or development folder found."
+    )
 
 
 if __name__ == "__main__":

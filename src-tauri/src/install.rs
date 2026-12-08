@@ -5,7 +5,7 @@
 use serde::Serialize;
 use std::ffi::OsString;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -34,18 +34,63 @@ impl Which {
     }
 }
 
+/// One lock for whether an installation runs, its number and a cancel for it: a cancel
+/// names the installation it was meant for, so one that comes late never stops the next
+/// one, and one that comes while the next starts is not lost (review 2026-12, G-15;
+/// 2026-12-09, C2-11).
 #[derive(Default)]
 pub struct InstallSlot {
-    installing: AtomicBool,
-    /// Asked to stop the installation in progress. Cleared when the next one starts, so a
-    /// request that came after an installation ended cannot cancel the next one (review
-    /// 2026-12, G-15: a Notify kept that request as a permit).
-    cancel_requested: AtomicBool,
+    state: Mutex<SlotState>,
+}
+
+#[derive(Default)]
+struct SlotState {
+    installing: bool,
+    /// The number of the installation running now (or the last one).
+    run: u64,
+    cancel_for: Option<u64>,
 }
 
 impl InstallSlot {
     pub fn installing(&self) -> bool {
-        self.installing.load(Ordering::Acquire)
+        self.lock().installing
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, SlotState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Starts an installation: its number, or None when one runs already.
+    fn begin(&self) -> Option<u64> {
+        let mut state = self.lock();
+        if state.installing {
+            return None;
+        }
+        state.installing = true;
+        state.run += 1;
+        state.cancel_for = None;
+        Some(state.run)
+    }
+
+    fn request_cancel(&self) {
+        let mut state = self.lock();
+        if state.installing {
+            state.cancel_for = Some(state.run);
+        }
+    }
+
+    fn cancelled(&self, run: u64) -> bool {
+        self.lock().cancel_for == Some(run)
+    }
+
+    fn end(&self, run: u64) {
+        let mut state = self.lock();
+        if state.run == run {
+            state.installing = false;
+            state.cancel_for = None;
+        }
     }
 }
 
@@ -53,6 +98,8 @@ impl InstallSlot {
 pub struct Installers {
     pub cuda: InstallSlot,
     pub model: InstallSlot,
+    /// Held while one starts: the model and the CUDA runtime never start together.
+    starting: Mutex<()>,
 }
 
 impl Installers {
@@ -104,11 +151,7 @@ pub fn parse_event(line: &str) -> Option<InstallEvent> {
 }
 
 pub fn cancel(app: &AppHandle, which: Which) {
-    let installers = app.state::<Installers>();
-    let slot = installers.slot(which);
-    if slot.installing() {
-        slot.cancel_requested.store(true, Ordering::Release);
-    }
+    app.state::<Installers>().slot(which).request_cancel();
 }
 
 /// Start an installer in the background with tool-specific arguments. Returns at once;
@@ -125,28 +168,23 @@ pub fn start(
         Which::Cuda => Which::Model,
         Which::Model => Which::Cuda,
     };
-    if installers.slot(other).installing() {
-        return Err("別の導入が進行中です。終わってから実行してください".into());
-    }
-    if installers
-        .slot(which)
-        .installing
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return Err("すでに導入中です".into());
-    }
-    installers
-        .slot(which)
-        .cancel_requested
-        .store(false, Ordering::Release);
+    let number = {
+        let _starting = installers
+            .starting
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if installers.slot(other).installing() {
+            return Err("別の導入が進行中です。終わってから実行してください".into());
+        }
+        installers
+            .slot(which)
+            .begin()
+            .ok_or_else(|| "すでに導入中です".to_owned())?
+    };
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let outcome = run(&app, which, arguments).await;
-        app.state::<Installers>()
-            .slot(which)
-            .installing
-            .store(false, Ordering::Release);
+        let outcome = run(&app, which, arguments, number).await;
+        app.state::<Installers>().slot(which).end(number);
         let _ = app.emit(
             which.event(),
             InstallEvent {
@@ -162,7 +200,7 @@ pub fn start(
     Ok(())
 }
 
-async fn run(app: &AppHandle, which: Which, arguments: Vec<OsString>) -> &'static str {
+async fn run(app: &AppHandle, which: Which, arguments: Vec<OsString>, number: u64) -> &'static str {
     let Ok((executable, base, cwd)) = crate::worker_command(app) else {
         return "failed";
     };
@@ -218,7 +256,7 @@ async fn run(app: &AppHandle, which: Which, arguments: Vec<OsString>) -> &'stati
                 }
             }
             _ = check.tick(), if !cancel_sent => {
-                if !slot.cancel_requested.load(Ordering::Acquire) {
+                if !slot.cancelled(number) {
                     continue;
                 }
                 cancel_sent = true;
@@ -281,5 +319,25 @@ mod tests {
         assert_eq!(Which::Cuda.flag(), "--cuda-install");
         assert_eq!(Which::Model.flag(), "--model-install");
         assert_ne!(Which::Cuda.event(), Which::Model.event());
+    }
+
+    #[test]
+    fn a_cancel_belongs_to_one_installation() {
+        let slot = InstallSlot::default();
+        // Nothing runs: a cancel is not kept for later.
+        slot.request_cancel();
+        let first = slot.begin().unwrap();
+        assert!(!slot.cancelled(first));
+        assert!(slot.begin().is_none());
+        slot.request_cancel();
+        assert!(slot.cancelled(first));
+        slot.end(first);
+        // The next one starts clean; a late end of the first one does not end it.
+        let second = slot.begin().unwrap();
+        assert!(!slot.cancelled(second));
+        slot.end(first);
+        assert!(slot.installing());
+        slot.end(second);
+        assert!(!slot.installing());
     }
 }
