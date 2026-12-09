@@ -9,6 +9,7 @@ import { DiagnosticsPanel, newerDiagnostics, type DiagnosticsSnapshot } from "./
 import { mergeSettings, sameValue } from "./settingsMerge";
 import { GpuPanel, type CudaOutcome, type CudaProgress, type CudaStatus } from "./GpuPanel";
 import { ModelPanel, ModelProgress, type ModelAvailability } from "./ModelPanel";
+import { presetLabel, trialPresets } from "./shared/modelPresets";
 import { MicrophoneSelect, type InputDevice, type Microphone } from "./MicrophoneSelect";
 import { DictionaryEditor, type DictionaryEntry, type DictionaryPreview } from "./DictionaryEditor";
 import { DictionarySuggestions } from "./DictionarySuggestions";
@@ -41,12 +42,8 @@ type SettingsResponse = { settings: Settings; recovered: boolean };
 type EngineStatus = { enabled: boolean; phase: string; active_preset: string | null; external_override: boolean; device: string | null };
 type Tab = "basic" | "dictionary" | "polish" | "setup" | "diagnostics";
 const tabs: Array<[Tab, string]> = [["basic", "基本"], ["polish", "整形"], ["dictionary", "辞書"], ["setup", "初期設定"], ["diagnostics", "診断"]];
-const presetLabel = (preset: string | null) => preset === "standard" ? "標準（turbo）"
-  : preset === "accurate" ? "高精度（large-v3）"
-  : preset === "dev-tiny" ? "検証用（tiny）" : preset === "external" ? "開発用指定フォルダー"
-  : preset === "parakeet-ja" ? "Parakeet 日本語（試験中）" : "未準備";
-/// Engines other than Whisper (sherpa-onnx, CPU only): listed once their files are present.
-const experimentalPresets = ["parakeet-ja"];
+/// Models on trial (Parakeet: sherpa-onnx, CPU only): listed once their files are present.
+const experimentalPresets = trialPresets();
 
 /// Cloud services for polishing; API keys go straight to the Windows Credential Manager.
 const cloudApi: CloudApi = {

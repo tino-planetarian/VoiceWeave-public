@@ -108,6 +108,7 @@ impl PolishError {
 
 /// How a polishing attempt ended, for the diagnostics screen (no text).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum PolishResult {
     Drafted,

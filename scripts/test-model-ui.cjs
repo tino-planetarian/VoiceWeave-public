@@ -8,10 +8,18 @@ const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 const load = (file) => {
   const compiled = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src', file), 'utf8'), {
-    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
+    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, esModuleInterop: true },
   }).outputText;
   const exports = {};
-  new Function('require', 'exports', compiled)((name) => name === './GpuPanel' ? load('GpuPanel.tsx') : require(name), exports);
+  // The panel's own modules (./GpuPanel, ./shared/modelPresets and its JSON) from src.
+  const local = (name) => {
+    const relative = path.join(path.dirname(file), name);
+    if (name.endsWith('.json')) return require(path.join(__dirname, '../src', relative));
+    const source = ['.tsx', '.ts'].map((ext) => relative + ext)
+      .find((candidate) => fs.existsSync(path.join(__dirname, '../src', candidate)));
+    return load(source);
+  };
+  new Function('require', 'exports', compiled)((name) => name.startsWith('./') ? local(name) : require(name), exports);
   return exports;
 };
 const { ModelPanel } = load('ModelPanel.tsx');

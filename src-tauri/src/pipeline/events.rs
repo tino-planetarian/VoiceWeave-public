@@ -1,0 +1,1003 @@
+//! What happens on each event from the microphone: recognition, polishing and delivery of a recording.
+
+use super::*;
+
+pub(super) struct PipelineContext<'a> {
+    pub(super) app: &'a App,
+    pub(super) metrics: &'a mut Option<SessionMetrics>,
+    pub(super) capture: &'a Mutex<CaptureService>,
+    pub(super) coordinator: &'a mut Coordinator,
+    pub(super) worker: &'a mut RuntimeEngine,
+    pub(super) hotkeys: &'a mut mpsc::Receiver<PipelineCommand>,
+    pub(super) phase: &'a Phase,
+    pub(super) overlay: &'a Overlay,
+    pub(super) cancellation: &'a Arc<AtomicU64>,
+    pub(super) expected_generation: u64,
+    /// Set when this recording was started with the polish shortcut.
+    pub(super) polish: Option<crate::settings::PolishSettings>,
+    /// Set when this recording was started with the compose key.
+    pub(super) compose: Option<ComposeSession>,
+    /// Set when this recording was started with the English shortcut.
+    pub(super) english: bool,
+    /// Parts already recognized while the user was speaking.
+    pub(super) stream: Option<crate::streaming::StreamState>,
+    /// What the screen showed when the recording started (that option only).
+    pub(super) screen: crate::screen::ScreenRead,
+    /// This session's copy-only flag and stop note.
+    pub(super) session: &'a SessionFlags,
+    /// Set when a cancelled recognition cleared the worker: the main loop prepares it
+    /// again once idle.
+    pub(super) reprepare: &'a mut bool,
+}
+
+pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineContext<'_>) -> bool {
+    let PipelineContext {
+        app,
+        metrics,
+        capture,
+        coordinator,
+        worker,
+        hotkeys,
+        phase,
+        overlay,
+        cancellation,
+        expected_generation,
+        polish,
+        compose,
+        english,
+        stream,
+        screen,
+        session,
+        reprepare,
+    } = context;
+    match event {
+        CaptureEvent::PreferredDeviceMissing(_) => {
+            notice(
+                app,
+                "選択したマイクが見つからないため、既定のマイクで録音します",
+            );
+        }
+        CaptureEvent::Started(id) => {
+            if let Some(metrics) = metrics.as_mut().filter(|metrics| metrics.id == id) {
+                metrics.started();
+            }
+            match coordinator.capture_started(id) {
+                Action::StopCapture(id) => {
+                    if capture.lock().expect("capture lock").stop(id).is_err() {
+                        coordinator.cancel();
+                        coordinator.engine = EngineState::Unavailable;
+                        phase.unavailable();
+                        notice(app, "録音を停止できませんでした");
+                        diagnostic_failure(
+                            app,
+                            metrics,
+                            FailureStage::CaptureStop,
+                            FailureCode::AudioDispatch,
+                            None,
+                        );
+                        finish_metrics(app, metrics, id, Outcome::Failed);
+                        return false;
+                    }
+                }
+                Action::CancelCapture(id) => {
+                    if capture.lock().expect("capture lock").cancel(id).is_err() {
+                        coordinator.cancel();
+                        coordinator.engine = EngineState::Unavailable;
+                        phase.unavailable();
+                        notice(app, "録音を取り消せませんでした");
+                        diagnostic_failure(
+                            app,
+                            metrics,
+                            FailureStage::CaptureStop,
+                            FailureCode::AudioDispatch,
+                            None,
+                        );
+                        finish_metrics(app, metrics, id, Outcome::Failed);
+                        return false;
+                    }
+                }
+                Action::None => {
+                    if let SessionState::Recording(session) = &coordinator.session {
+                        if overlay
+                            .show(
+                                session.target,
+                                live_preview_enabled(app) && !english,
+                                cloud_mode(app),
+                                english,
+                            )
+                            .is_err()
+                        {
+                            notice(app, "録音中表示を出せませんでした");
+                            diagnostic_failure(
+                                app,
+                                metrics,
+                                FailureStage::Overlay,
+                                FailureCode::OverlayUnavailable,
+                                None,
+                            );
+                        }
+                    }
+                    notice(app, "録音中です。もう一度押すと停止します");
+                }
+                _ => {}
+            }
+        }
+        CaptureEvent::StartFailed(id, error) => {
+            if coordinator.capture_failed(id) {
+                overlay.hide();
+                let (code, backend_kind) = error.diagnostic();
+                diagnostic_failure(app, metrics, FailureStage::CaptureStart, code, backend_kind);
+                if let Some(metrics) = metrics.as_mut() {
+                    metrics.started();
+                }
+                finish_metrics(app, metrics, id, Outcome::Failed);
+                notice(
+                    app,
+                    "マイクから録音を開始できませんでした。設定の「診断」タブを確認してください",
+                );
+            }
+        }
+        CaptureEvent::Stopped {
+            session_id: id,
+            reason,
+            diagnostics,
+            result,
+        } => {
+            if let Some(metrics) = metrics.as_mut().filter(|metrics| metrics.id == id) {
+                metrics.capture_finished(diagnostics.timings.began);
+                metrics.report.timings.stream_stop_ms = Some(diagnostics.timings.stream_stop_ms);
+                metrics.report.timings.conversion_ms = Some(diagnostics.timings.conversion_ms);
+                metrics.report.startup_xruns = Some(diagnostics.startup_xruns);
+                metrics.report.capture_callbacks = Some(diagnostics.callbacks);
+                metrics.report.input_frames = Some(diagnostics.frames);
+                if let Ok(audio) = &result {
+                    metrics.report.timings.audio_duration_ms =
+                        Some(audio.samples.len() as u64 / 16);
+                    metrics.report.loudness = Some(diagnostics::loudness(&audio.samples));
+                }
+            }
+            if matches!(&coordinator.session, SessionState::CancellingCapture(session) if session.id == id)
+            {
+                coordinator.capture_failed(id);
+                overlay.hide();
+                notice(app, "録音を取り消しました");
+                finish_metrics(app, metrics, id, Outcome::Cancelled);
+                phase.follow(coordinator);
+                return true;
+            }
+            // A recording that stopped by itself (the limit, or a gap in the middle) moves
+            // on like a manual stop. Without this a gap left the session "recording": its
+            // audio was dropped and the next F8 was refused (review 2026-12, N-01/G-01).
+            if stopped_by_itself(reason) && coordinator.capture_auto_stop(id) {
+                overlay.transcribing();
+            }
+            if reason == CaptureStopReason::Fault || result.is_err() {
+                // Counted as a gap in the middle only when it was one: not more gaps at
+                // the start than tolerated, which fail before any speech (N-11/G-03).
+                if let Some(metrics) = metrics.as_mut().filter(|metrics| metrics.id == id) {
+                    if mid_recording_gap(reason, &diagnostics) {
+                        metrics.report.audio_gap = Some(true);
+                    } else if reason == CaptureStopReason::Fault {
+                        metrics.report.capture_fault = Some(capture_fault(&diagnostics));
+                    }
+                }
+                if coordinator.capture_failed(id) {
+                    overlay.hide();
+                    let (code, _) = result
+                        .as_ref()
+                        .err()
+                        .copied()
+                        .unwrap_or(crate::audio::AudioError::CaptureFailed)
+                        .diagnostic();
+                    diagnostic_failure_at(
+                        app,
+                        metrics,
+                        if reason == CaptureStopReason::Fault {
+                            FailureStage::CaptureStream
+                        } else {
+                            FailureStage::CaptureStop
+                        },
+                        code,
+                        if code == FailureCode::AudioStream {
+                            diagnostics.stream_error_kind
+                        } else {
+                            None
+                        },
+                        diagnostics
+                            .fault_position
+                            .map(
+                                |(callback, audio_ms, xruns)| crate::diagnostics::FaultPosition {
+                                    callback,
+                                    audio_ms,
+                                    xruns,
+                                },
+                            ),
+                    );
+                    finish_metrics(app, metrics, id, Outcome::Failed);
+                    notice(app, "録音中に問題が発生しました。設定の「診断」タブを確認してください。入力は行いません");
+                }
+                phase.follow(coordinator);
+                return true;
+            }
+            let Ok(audio) = result else { return true };
+            if cancellation.load(Ordering::Acquire) != expected_generation {
+                if coordinator.capture_failed(id) {
+                    overlay.hide();
+                    notice(app, "録音を取り消しました");
+                    finish_metrics(app, metrics, id, Outcome::Cancelled);
+                }
+                phase.follow(coordinator);
+                return true;
+            }
+            if !coordinator.capture_stopped(id, true) {
+                return true;
+            }
+            phase.follow(coordinator);
+            if reason == CaptureStopReason::Gap || audio.mid_xrun {
+                // Words near the gap may be missing: the result is only copied, never
+                // typed, so the user reads it before pasting. Kept as the last error so
+                // the diagnostics still show where the gap happened.
+                session.keep_copy_only(STOP_GAP);
+                if let Some(metrics) = metrics.as_mut().filter(|metrics| metrics.id == id) {
+                    metrics.report.audio_gap = Some(true);
+                }
+                diagnostic_failure_at(
+                    app,
+                    metrics,
+                    FailureStage::CaptureStream,
+                    FailureCode::AudioStream,
+                    diagnostics.stream_error_kind,
+                    diagnostics
+                        .fault_position
+                        .map(
+                            |(callback, audio_ms, xruns)| crate::diagnostics::FaultPosition {
+                                callback,
+                                audio_ms,
+                                xruns,
+                            },
+                        ),
+                );
+                notice(app, "録音中に音声が途切れたため、録音を止めました。途切れるまでの部分を認識し、入力はせずクリップボードにコピーします");
+            } else if reason == CaptureStopReason::MaxDuration {
+                session.stopped_for(STOP_MAX_DURATION);
+                notice(app, "300秒の上限で録音を停止しました。認識中です");
+            } else {
+                notice(app, "録音を停止しました。認識中です");
+            }
+            if diagnostics.startup_xruns > 0 || audio.startup_xrun {
+                outcome_notice(app, "録音開始時に音声の欠落があった可能性があります");
+            }
+            let cloud = cloud_mode(app);
+            let generation = if cloud {
+                match &coordinator.session {
+                    SessionState::Transcribing(session) => session.worker_generation,
+                    _ => worker.generation(),
+                }
+            } else {
+                let Some(active_worker) = worker.handle_mut() else {
+                    coordinator.cancel();
+                    coordinator.engine = EngineState::Unavailable;
+                    overlay.hide();
+                    phase.follow(coordinator);
+                    diagnostic_failure(
+                        app,
+                        metrics,
+                        FailureStage::Worker,
+                        FailureCode::WorkerRemote,
+                        None,
+                    );
+                    finish_metrics(app, metrics, id, Outcome::Failed);
+                    return true;
+                };
+                active_worker.generation()
+            };
+            // Recognized on Groq: a cancel or failure leaves this PC's engine as it was.
+            let mut cloud_used = false;
+            let (dictionary, remove_fillers) = text_settings(app);
+            let (tidy_numbers, fix_restatements) = spoken_settings(app);
+            let dictionary_hints =
+                crate::screen::with_hints(crate::dictionary::hints(&dictionary), &screen.terms);
+            let worker_started = Instant::now();
+            // Recognition while speaking: only the part after the last cut is left.
+            let stream_failure = stream.as_ref().and_then(|stream| stream.failure);
+            // A stream that gave up after recognizing some parts is not used to finish the
+            // recording (the whole audio is recognized instead), but is kept for the
+            // rescue: if that fails too, its parts are still copied (R-05).
+            let (mut streamed, failed_stream) = match stream {
+                Some(stream) if stream.usable() => (Some(stream), None),
+                Some(stream) if stream.parts() > 0 => (None, Some(stream)),
+                _ => (None, None),
+            };
+            let (samples, context) = match &streamed {
+                Some(stream) => {
+                    let start = stream.committed_16k().min(audio.samples.len());
+                    (&audio.samples[start..], stream.context())
+                }
+                None => (&audio.samples[..], String::new()),
+            };
+            if let Some(metrics) = metrics.as_mut() {
+                metrics.report.stream_parts = streamed.as_ref().map(|stream| stream.parts());
+                metrics.report.screen_terms =
+                    screen_context_enabled(app).then(|| screen.terms.clone());
+                metrics.report.stream_rescued = streamed.as_ref().map(|stream| stream.rescued);
+                metrics.report.stream_failure = stream_failure.map(str::to_owned);
+            }
+            let transcription = if cloud {
+                // The whole recording, after stop, to Groq; this PC recognizes it too when
+                // the cloud is slow or fails (at once when its GPU engine is loaded): the
+                // speech is never lost to a bad connection, and a stalled request no longer
+                // holds the result (65 s for 7 s of speech, 2026-12-09).
+                let outcome = recognize_cloud_first(
+                    app,
+                    worker,
+                    hotkeys,
+                    id,
+                    &audio.samples,
+                    &dictionary_hints,
+                    english,
+                )
+                .await;
+                cloud_used = outcome.cloud_model.is_some();
+                if let Some(metrics) = metrics.as_mut() {
+                    metrics.report.cloud_attempts =
+                        (!outcome.traces.is_empty()).then(|| outcome.traces.clone());
+                    metrics.report.local_used = outcome.local_used;
+                    metrics.report.cloud_fallback = outcome.cloud_error;
+                    if let Some(model) = outcome.cloud_model {
+                        metrics.report.device = Some("cloud".into());
+                        metrics.report.cloud_model = Some(model.to_owned());
+                    } else if outcome.local_used == Some(true) {
+                        metrics.report.device = worker.device().map(str::to_owned);
+                        metrics.report.model = DiagnosticModel::from_preset(
+                            worker.selection().map(|model| model.preset.as_str()),
+                        );
+                    }
+                }
+                if let (Some(error), Transcription::Completed(Ok(_))) =
+                    (outcome.cloud_error, &outcome.transcription)
+                {
+                    outcome_notice(app, error.transcribe_notice());
+                }
+                outcome.transcription
+            } else if streamed.is_some() && samples.len() < crate::streaming::MIN_TAIL_SAMPLES {
+                Transcription::Completed(Ok(crate::worker::TranscriptionResult {
+                    text: String::new(),
+                    timings: Default::default(),
+                    topic_pass: false,
+                }))
+            } else {
+                // Topics only for a recording recognized in one go: while speaking, the
+                // earlier parts already serve as context and the second pass added time
+                // without better terms (synthetic field-specific speech, 2026-10-13).
+                let active_worker = worker.handle_mut().expect("checked above");
+                active_worker.set_topics(if streamed.is_none() {
+                    glossary_topics(app)
+                } else {
+                    Vec::new()
+                });
+                let request = async {
+                    if english {
+                        active_worker.transcribe_english(id, samples).await
+                    } else {
+                        active_worker
+                            .transcribe_with_hints(id, samples, &dictionary_hints, &context)
+                            .await
+                    }
+                };
+                tokio::pin!(request);
+                loop {
+                    tokio::select! {
+                        response = &mut request => break Transcription::Completed(response),
+                        command = hotkeys.recv() => match command {
+                            Some(PipelineCommand::Cancel) => break Transcription::Cancelled,
+                            // Already stopped: the result is only copied (keep_after_lock).
+                            Some(PipelineCommand::LockStop(_)) => {}
+                            Some(command) => {
+                                reject_settings(command);
+                                notice(app, "認識中です");
+                            },
+                            None => break Transcription::Disconnected,
+                        }
+                    }
+                }
+            };
+            if let Some(metrics) = metrics.as_mut() {
+                metrics.report.timings.worker_roundtrip_ms =
+                    Some(diagnostics::elapsed_ms(worker_started));
+            }
+            // A failed recognition (a worker stalled by a full GPU, or one that crashed)
+            // loses nothing yet: the whole recording is still here. Restart the engine
+            // (which also takes this app's local models off the GPU) and recognize the
+            // recording once more from the start. Its text goes through the usual input
+            // checks; if this fails too, the text recognized while speaking is copied.
+            let transcription = match transcription {
+                Transcription::Completed(Err(error)) if cloud => {
+                    record_failure(
+                        app,
+                        metrics,
+                        FailureStage::Worker,
+                        error.diagnostic(),
+                        None,
+                        None,
+                        None,
+                    );
+                    Transcription::Completed(Err(error))
+                }
+                Transcription::Completed(Err(error)) => {
+                    let gpu = tokio::task::spawn_blocking(crate::gpu::snapshot)
+                        .await
+                        .ok()
+                        .flatten();
+                    record_failure(
+                        app,
+                        metrics,
+                        FailureStage::Worker,
+                        error.diagnostic(),
+                        None,
+                        None,
+                        gpu,
+                    );
+                    if retry_helps(&error) {
+                        notice(app, failure_notice(gpu));
+                        let retry_started = Instant::now();
+                        let again = recognize_again(
+                            app,
+                            worker,
+                            hotkeys,
+                            id,
+                            &audio.samples,
+                            &dictionary_hints,
+                            english,
+                        )
+                        .await;
+                        if let Some(metrics) = metrics.as_mut() {
+                            metrics.report.timings.retry_ms =
+                                Some(diagnostics::elapsed_ms(retry_started));
+                        }
+                        if matches!(again, Transcription::Completed(Ok(_))) {
+                            // The whole recording was recognized: no parts go in front.
+                            streamed = None;
+                            if let Some(metrics) = metrics.as_mut() {
+                                metrics.report.recovery = Some(diagnostics::Recovery::Retried);
+                                metrics.report.device = worker.device().map(str::to_owned);
+                            }
+                            outcome_notice(app, "認識をやり直して成功しました");
+                        }
+                        again
+                    } else {
+                        Transcription::Completed(Err(error))
+                    }
+                }
+                other => other,
+            };
+            // Recognition while speaking: the parts go in front of the remainder, each
+            // with the local-AI punctuation it got in the background while the user was
+            // still speaking. Only the remainder is punctuated now, so the wait does not
+            // grow with the length of the recording. Polishing rewrites the text anyway
+            // and skips the AI punctuation (one model on the GPU at a time).
+            let ai_punctuation =
+                punctuation_settings_gated(app, true).filter(|_| polish.is_none() && !english);
+            let mut stream_punctuated = false;
+            let transcription = match (transcription, streamed.as_mut()) {
+                (Transcription::Completed(Ok(mut result)), Some(stream)) => {
+                    let started = Instant::now();
+                    let tail_job = ai_punctuation
+                        .clone()
+                        .filter(|_| result.text.chars().count() >= TAIL_AI_MIN_CHARS)
+                        .filter(|_| crate::polish::needs_punctuation(&result.text, PUNCTUATION_RUN))
+                        .map(|punctuation| {
+                            spawn_punctuation(app, punctuation, result.text.clone())
+                        });
+                    let (prefix, mut punctuated) = stream
+                        .finished_text(Instant::now() + STREAM_PUNCTUATION_WAIT)
+                        .await;
+                    let mut tail = std::mem::take(&mut result.text);
+                    if let Some(job) = tail_job {
+                        while !job.is_finished() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                        if let Ok(Some(answer)) = job.join() {
+                            tail = answer;
+                            punctuated += 1;
+                        }
+                    }
+                    result.text = format!("{prefix}{tail}");
+                    if ai_punctuation.is_some() {
+                        stream_punctuated = true;
+                        if let Some(metrics) = metrics.as_mut() {
+                            metrics.report.timings.punctuation_ms =
+                                Some(diagnostics::elapsed_ms(started));
+                            metrics.report.punctuation =
+                                (punctuated > 0).then_some(crate::polish::PolishResult::Drafted);
+                        }
+                    }
+                    Transcription::Completed(Ok(result))
+                }
+                (transcription, _) => transcription,
+            };
+            let mut outcome = Outcome::Failed;
+            let disconnected = matches!(&transcription, Transcription::Disconnected);
+            match transcription {
+                // Cloud mode: the recognition already left this PC's engine in order
+                // (recognize_cloud_first stops it if its request was interrupted).
+                Transcription::Cancelled | Transcription::Disconnected if cloud || cloud_used => {
+                    coordinator.request_cancel();
+                    overlay.hide();
+                    phase.follow(coordinator);
+                    notice(app, "認識を取り消しました");
+                    finish_metrics(app, metrics, id, Outcome::Cancelled);
+                    return !disconnected;
+                }
+                Transcription::Cancelled | Transcription::Disconnected => {
+                    coordinator.request_cancel();
+                    coordinator.engine = EngineState::Unavailable;
+                    let _ = worker.clear().await; // Never resend an interrupted request.
+                    *reprepare = true;
+                    overlay.hide();
+                    phase.follow(coordinator);
+                    notice(
+                        app,
+                        "認識を取り消しました。認識エンジンを準備し直しています",
+                    );
+                    finish_metrics(app, metrics, id, Outcome::Cancelled);
+                    return !disconnected;
+                }
+                Transcription::Completed(Ok(response)) => {
+                    if let Some(metrics) = metrics.as_mut() {
+                        metrics.report.timings.worker_total_ms = response.timings.total_ms;
+                        metrics.report.timings.worker_frontend_ms = response.timings.frontend_ms;
+                        metrics.report.timings.worker_decode_ms = response.timings.decode_ms;
+                        metrics.report.recognition_path = response.timings.path;
+                        metrics.report.fallback_reason = response.timings.fallback_reason;
+                        metrics.report.topic_passes = Some(
+                            streamed.as_ref().map_or(0, |stream| stream.topic_passes)
+                                + usize::from(response.topic_pass),
+                        );
+                    }
+                    if cancellation.load(Ordering::Acquire) != expected_generation {
+                        coordinator.request_cancel();
+                        if cloud || cloud_used {
+                            // Recognized in the cloud: the local worker was not asked, so
+                            // it stays as it was (review 2026-12-09, A2-02/C2-05).
+                            overlay.hide();
+                            phase.follow(coordinator);
+                            notice(app, "認識を取り消しました");
+                        } else {
+                            coordinator.engine = EngineState::Unavailable;
+                            let _ = worker.clear().await;
+                            *reprepare = true;
+                            overlay.hide();
+                            phase.follow(coordinator);
+                            notice(
+                                app,
+                                "認識を取り消しました。認識エンジンを準備し直しています",
+                            );
+                        }
+                        finish_metrics(app, metrics, id, Outcome::Cancelled);
+                        return true;
+                    }
+                    let processing = Instant::now();
+                    // Insert only 、/。 at confident boundaries; the raw text stays untouched.
+                    // VOICEWEAVE_PUNCTUATION=off disables it for before/after comparison.
+                    // Declared aliases first (design §9), then punctuation.
+                    // A stock subtitle line Whisper invented over trailing silence goes
+                    // first, before anything else reads the text.
+                    let (spoken, tail_removed) =
+                        crate::postprocess::remove_subtitle_tail(&response.text);
+                    // A phrase written over and over (a Whisper decoding loop) becomes one.
+                    let (spoken, repeats_collapsed) = crate::postprocess::collapse_repeats(&spoken);
+                    if let Some(metrics) = metrics.as_mut() {
+                        metrics.report.subtitle_tail_removed = Some(tail_removed);
+                        metrics.report.repeats_collapsed = Some(repeats_collapsed);
+                    }
+                    let (with_terms, _) = crate::dictionary::apply_aliases(&spoken, &dictionary);
+                    // Other spellings of the glossary's names (白鳥座) its way (はくちょう座).
+                    // English: the Japanese word lists and filler rules do not apply.
+                    let with_terms = if english {
+                        with_terms
+                    } else {
+                        crate::glossary::align(&with_terms, &glossary_terms(app)).0
+                    };
+                    let with_terms = if remove_fillers && !english {
+                        let (text, removed) = crate::postprocess::remove_fillers(&with_terms);
+                        if let Some(metrics) = metrics.as_mut() {
+                            metrics.report.fillers_removed = Some(removed);
+                        }
+                        text
+                    } else {
+                        with_terms
+                    };
+                    // How speech is written: a restatement keeps its correction, and kanji
+                    // numbers with a unit become digits (Japanese only).
+                    let with_terms = if fix_restatements && !english {
+                        let (text, fixed) = crate::spoken::fix_restatements(&with_terms);
+                        if let Some(metrics) = metrics.as_mut() {
+                            metrics.report.restatements_fixed = Some(fixed);
+                        }
+                        text
+                    } else {
+                        with_terms
+                    };
+                    let with_terms = if tidy_numbers && !english {
+                        let (text, tidied) = crate::spoken::tidy_numbers(&with_terms);
+                        if let Some(metrics) = metrics.as_mut() {
+                            metrics.report.numbers_tidied = Some(tidied);
+                        }
+                        text
+                    } else {
+                        with_terms
+                    };
+                    // Local-model punctuation (opt-in) only where a long stretch has no
+                    // marks; the answer is used only if it changed nothing but 、/。.
+                    let with_terms = match ai_punctuation.filter(|_| !stream_punctuated) {
+                        Some(punctuation)
+                            if crate::polish::needs_punctuation(&with_terms, PUNCTUATION_RUN) =>
+                        {
+                            let started = Instant::now();
+                            let endpoint = polish_endpoint(app);
+                            let text = with_terms.clone();
+                            let result = tokio::task::spawn_blocking(move || {
+                                crate::polish::punctuate(
+                                    &endpoint,
+                                    &punctuation.model,
+                                    &text,
+                                    crate::polish::PUNCTUATION_TIMEOUT,
+                                )
+                            })
+                            .await
+                            .unwrap_or(Err(crate::polish::PolishError::BadResponse));
+                            if let Some(metrics) = metrics.as_mut() {
+                                metrics.report.timings.punctuation_ms =
+                                    Some(diagnostics::elapsed_ms(started));
+                                metrics.report.punctuation = Some(match &result {
+                                    Ok(_) => crate::polish::PolishResult::Drafted,
+                                    Err(error) => (*error).into(),
+                                });
+                            }
+                            result.unwrap_or(with_terms)
+                        }
+                        _ => with_terms,
+                    };
+                    let final_text = if english
+                        || std::env::var("VOICEWEAVE_PUNCTUATION").as_deref() == Ok("off")
+                    {
+                        with_terms
+                    } else {
+                        crate::postprocess::punctuate(&with_terms).text
+                    };
+                    // No 、/。 at the start, none doubled where parts meet.
+                    let final_text = if english {
+                        final_text
+                    } else {
+                        crate::postprocess::close_final(&crate::postprocess::tidy_marks(
+                            &final_text,
+                        ))
+                    };
+                    // A long transcript (not polished) is split into paragraphs before
+                    // topic words; only blank lines are added.
+                    let final_text = if polish.is_none() && !english && paragraphs_enabled(app) {
+                        let (split, breaks) = crate::postprocess::paragraphs(&final_text);
+                        if let Some(metrics) = metrics.as_mut() {
+                            metrics.report.paragraph_breaks = Some(breaks);
+                        }
+                        split
+                    } else {
+                        final_text
+                    };
+                    // Polishing mode: replace the transcript with a local draft. Any failure
+                    // keeps the transcript; a cancel keeps it as the last result only.
+                    let mut polish_cancelled = false;
+                    let final_text = match polish {
+                        Some(polish) if !final_text.trim().is_empty() => {
+                            app.polishing();
+                            let started = Instant::now();
+                            let original = final_text.clone();
+                            let local_polish = polish.provider == "local";
+                            let provider = polish.provider.clone();
+                            let context = crate::polish::Context {
+                                profile: polish.profile.clone(),
+                                terms: crate::dictionary::terms(&dictionary),
+                                notes: crate::dictionary::notes(&dictionary),
+                                screen: screen.terms.clone(),
+                                screen_text: screen.excerpt.clone(),
+                                glossary: glossary_terms(app),
+                                compose: compose.is_some(),
+                                reference: compose
+                                    .as_ref()
+                                    .map(|session| session.reference.clone())
+                                    .unwrap_or_default(),
+                                previous: compose
+                                    .as_ref()
+                                    .map(|session| session.previous.clone())
+                                    .unwrap_or_default(),
+                            };
+                            let composing = context.compose;
+                            let compose_reference = context.reference.clone();
+                            if let Some(metrics) = metrics.as_mut() {
+                                metrics.report.compose_reference_chars = compose
+                                    .as_ref()
+                                    .map(|session| session.reference.chars().count());
+                                metrics.report.compose_revision =
+                                    compose.as_ref().map(|session| !session.previous.is_empty());
+                            }
+                            // Terms whose corrections become dictionary suggestions.
+                            let vocabulary: Vec<String> = context
+                                .glossary
+                                .iter()
+                                .chain(&context.terms)
+                                .cloned()
+                                .collect();
+                            if let Some(metrics) = metrics.as_mut() {
+                                metrics.report.screen_chars = (!context.screen_text.is_empty())
+                                    .then(|| context.screen_text.chars().count());
+                            }
+                            let abandoned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                            let request = tokio::task::spawn_blocking({
+                                let abandoned = abandoned.clone();
+                                let cancellation = cancellation.clone();
+                                move || {
+                                    // A cancel since the recognition: nothing is sent
+                                    // (review 2026-12-09, C2-03).
+                                    if cancellation.load(Ordering::Acquire) != expected_generation {
+                                        abandoned.store(true, Ordering::Release);
+                                    }
+                                    write_draft(&polish, &original, &context, &abandoned)
+                                }
+                            });
+                            let mut cloud_drafts = Vec::new();
+                            tokio::pin!(request);
+                            let drafted = loop {
+                                tokio::select! {
+                                    joined = &mut request => break match joined {
+                                        Ok((draft, reports)) => {
+                                            cloud_drafts = reports;
+                                            draft
+                                        }
+                                        Err(_) => Err(DraftError::Local(crate::polish::PolishError::BadResponse)),
+                                    },
+                                    command = hotkeys.recv() => match command {
+                                        Some(PipelineCommand::Cancel) | None => {
+                                            polish_cancelled = true;
+                                            abandoned.store(true, Ordering::Release);
+                                            break Err(DraftError::Local(crate::polish::PolishError::Empty));
+                                        }
+                                        // Already stopped: the result is only copied (keep_after_lock).
+                                        Some(PipelineCommand::LockStop(_)) => {}
+                                        Some(command) => {
+                                            reject_settings(command);
+                                            notice(app, "整形中です");
+                                        }
+                                    }
+                                }
+                            };
+                            // Cancelled while the draft was being written, with the
+                            // answer already in: it is not used (C2-03).
+                            let drafted = if !polish_cancelled
+                                && cancellation.load(Ordering::Acquire) != expected_generation
+                            {
+                                polish_cancelled = true;
+                                Err(DraftError::Local(crate::polish::PolishError::Empty))
+                            } else {
+                                drafted
+                            };
+                            // The chosen cloud service was slow and the other one wrote the draft.
+                            let backup_service = cloud_drafts
+                                .iter()
+                                .find(|draft| draft.fallback && draft.ok)
+                                .map(|draft| draft.service.clone());
+                            let used_backup = backup_service.is_some();
+                            // The polish model pushed the punctuation model off the GPU
+                            // (6 GB holds one); load it back now, not at the next recording.
+                            if let Some(punctuation) =
+                                punctuation_settings(app).filter(|_| local_polish)
+                            {
+                                let endpoint = polish_endpoint(app);
+                                std::thread::spawn(move || {
+                                    let _ = crate::polish::warm_up(&endpoint, &punctuation.model);
+                                });
+                            }
+                            if let Some(metrics) = metrics.as_mut() {
+                                metrics.report.cloud_drafts =
+                                    (!cloud_drafts.is_empty()).then_some(cloud_drafts);
+                                metrics.report.timings.polish_ms =
+                                    Some(diagnostics::elapsed_ms(started));
+                                metrics.report.polish = Some(match &drafted {
+                                    _ if polish_cancelled => crate::polish::PolishResult::Cancelled,
+                                    Ok(_) => crate::polish::PolishResult::Drafted,
+                                    Err(error) => error.result(),
+                                });
+                            }
+                            match drafted {
+                                Ok(text) => {
+                                    // Kept for a spoken revision ("shorter") within minutes.
+                                    if composing {
+                                        // Under the service that wrote it: a text the
+                                        // backup wrote is offered only to the backup.
+                                        let writer = backup_service.as_deref().unwrap_or(&provider);
+                                        remember_compose(&text, &compose_reference, writer);
+                                    }
+                                    // A composed text is new writing, not a corrected transcript.
+                                    if !composing {
+                                        suggest_entries(
+                                            app,
+                                            &final_text,
+                                            &text,
+                                            &vocabulary,
+                                            &dictionary,
+                                        );
+                                    }
+                                    if used_backup {
+                                        notice(
+                                            app,
+                                            "選んだAIの応答が遅いため、もう一方のAIで整形しました",
+                                        );
+                                    }
+                                    text
+                                }
+                                Err(error) => {
+                                    if !polish_cancelled {
+                                        notice(app, error.notice());
+                                    }
+                                    // The transcript goes in instead; a polish recording
+                                    // skipped the AI punctuation, so add it now.
+                                    match punctuation_settings(app).filter(|_| {
+                                        !polish_cancelled
+                                            && crate::polish::needs_punctuation(
+                                                &final_text,
+                                                PUNCTUATION_RUN,
+                                            )
+                                    }) {
+                                        Some(punctuation) => {
+                                            let text = final_text.clone();
+                                            let job = spawn_punctuation(app, punctuation, text);
+                                            while !job.is_finished() {
+                                                tokio::time::sleep(Duration::from_millis(20)).await;
+                                            }
+                                            job.join().ok().flatten().unwrap_or(final_text)
+                                        }
+                                        None => final_text,
+                                    }
+                                }
+                            }
+                        }
+                        _ => final_text,
+                    };
+                    let action = coordinator.recognized(id, generation, response.text, final_text);
+                    if polish_cancelled {
+                        // Keep the transcript for re-paste/copy, but enter nothing.
+                        if action == Action::Deliver(id) {
+                            coordinator.delivery_done(id);
+                        }
+                        overlay.hide();
+                        phase.follow(coordinator);
+                        notice(
+                            app,
+                            "整形を取り消しました。元の文は直前の結果として残しています",
+                        );
+                        finish_metrics(app, metrics, id, Outcome::Cancelled);
+                        discard_queued(hotkeys);
+                        return true;
+                    }
+                    if action == Action::Deliver(id) {
+                        phase.delivering();
+                        let target = match &coordinator.session {
+                            SessionState::Delivering(session) => session.target,
+                            _ => None,
+                        };
+                        let text = coordinator
+                            .last_result
+                            .as_ref()
+                            .map(|last| last.final_text.clone())
+                            .unwrap_or_default();
+                        if let Some(metrics) = metrics.as_mut() {
+                            metrics.report.timings.processing_ms =
+                                Some(diagnostics::elapsed_ms(processing));
+                        }
+                        let delivery = Instant::now();
+                        let result = deliver(
+                            app,
+                            text,
+                            target,
+                            cancellation.clone(),
+                            expected_generation,
+                            session,
+                        )
+                        .await;
+                        if let Some(metrics) = metrics.as_mut() {
+                            metrics.report.timings.delivery_ms =
+                                Some(diagnostics::elapsed_ms(delivery));
+                        }
+                        outcome = delivery_outcome(app, metrics, result);
+                        coordinator.delivery_done(id);
+                    } else if matches!(coordinator.session, SessionState::Idle) {
+                        outcome = Outcome::Empty;
+                        if let Some(metrics) = metrics.as_mut() {
+                            metrics.report.timings.processing_ms =
+                                Some(diagnostics::elapsed_ms(processing));
+                        }
+                        outcome_notice(app, "声を文字にできませんでした。入力はしていません");
+                    }
+                }
+                Transcription::Completed(Err(_)) => {
+                    // Recorded above, with the GPU's memory at the first failure.
+                    coordinator.cancel();
+                    // In the cloud mode, the next recording goes to the cloud again.
+                    coordinator.engine = if cloud {
+                        EngineState::Ready
+                    } else {
+                        EngineState::Unavailable
+                    };
+                    let _ = worker.clear().await;
+                    // The parts recognized while speaking are copied (never typed), so
+                    // the speech is not lost; the part after the last of them is missing.
+                    let salvaged = streamed
+                        .as_ref()
+                        .or(failed_stream.as_ref())
+                        .map(|stream| salvage_text(app, stream, &dictionary))
+                        .filter(|text| !text.trim().is_empty());
+                    let recovery = match salvaged {
+                        Some(text) => {
+                            // Also kept as the last result: re-paste and "copy the last
+                            // result" bring it back if the clipboard is changed or busy
+                            // (review 2026-12, G-11).
+                            coordinator.last_result = Some(crate::coordinator::LastResult {
+                                session_id: id,
+                                raw: text.clone(),
+                                final_text: text.clone(),
+                            });
+                            let cancellation = cancellation.clone();
+                            let copier = app.clone();
+                            let copied = tokio::task::spawn_blocking(move || {
+                                copier.deliver(&text, None, &cancellation, expected_generation)
+                            })
+                            .await;
+                            if matches!(
+                                copied,
+                                Ok(DeliveryOutcome::CopiedOnly(CopiedReason::NoTarget))
+                            ) {
+                                outcome_notice(app, "認識に失敗しました。話している間に認識できた部分（最後の部分を除く）をクリップボードにコピーしました。Ctrl+Vで貼り付けられます");
+                                diagnostics::Recovery::Salvaged
+                            } else {
+                                outcome_notice(app, "認識に失敗しました。入力は行いません");
+                                diagnostics::Recovery::Lost
+                            }
+                        }
+                        None => {
+                            outcome_notice(app, "認識に失敗しました。入力は行いません");
+                            diagnostics::Recovery::Lost
+                        }
+                    };
+                    if let Some(metrics) = metrics.as_mut() {
+                        metrics.report.recovery = Some(recovery);
+                    }
+                }
+            }
+            discard_queued(hotkeys);
+            overlay.hide();
+            finish_metrics(app, metrics, id, outcome);
+        }
+        CaptureEvent::Cancelled(id) => {
+            if coordinator.capture_failed(id) {
+                overlay.hide();
+                notice(app, "録音を取り消しました");
+                finish_metrics(app, metrics, id, Outcome::Cancelled);
+            }
+        }
+        CaptureEvent::Rejected(id) => {
+            if coordinator.capture_failed(id) {
+                overlay.hide();
+                notice(app, "録音を完了できませんでした");
+                diagnostic_failure(
+                    app,
+                    metrics,
+                    FailureStage::CaptureStop,
+                    FailureCode::AudioDispatch,
+                    None,
+                );
+                finish_metrics(app, metrics, id, Outcome::Failed);
+            }
+        }
+    }
+    phase.follow(coordinator);
+    true
+}

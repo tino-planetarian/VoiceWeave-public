@@ -72,6 +72,11 @@ static OUTCOME: Mutex<Option<String>> = Mutex::new(None);
 /// so a general hint does not replace it (review 2026-12, G-10). Cleared by the next one.
 static OUTCOME_GIVEN: AtomicBool = AtomicBool::new(false);
 
+/// Whether the recording indicator is up (from `show` until `hide`).
+pub fn indicator_shown() -> bool {
+    BUSY.load(Ordering::Acquire)
+}
+
 /// Whether the current recording already has an outcome to show (pending or shown).
 pub fn outcome_given() -> bool {
     OUTCOME_GIVEN.load(Ordering::Acquire)
@@ -210,10 +215,6 @@ pub struct RecordingOverlay {
 impl RecordingOverlay {
     pub fn new(app: AppHandle) -> Self {
         Self { app }
-    }
-
-    pub fn app(&self) -> &AppHandle {
-        &self.app
     }
 
     /// `preview`: make room for the live text above the indicator. `cloud`: the

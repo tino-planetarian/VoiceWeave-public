@@ -128,6 +128,65 @@ impl CaptureService {
         })
     }
 
+    /// A microphone for the pipeline's tests: each recording holds two seconds of a
+    /// steady tone, and stops and cancels answer at once.
+    #[cfg(test)]
+    pub fn scripted() -> Self {
+        let (commands, incoming) = mpsc::sync_channel::<Command>(COMMAND_CAPACITY);
+        let (outgoing, events) = mpsc::sync_channel(EVENT_CAPACITY);
+        thread::spawn(move || {
+            while let Ok(command) = incoming.recv() {
+                let event = match command {
+                    Command::Start(id, _) => CaptureEvent::Started(id),
+                    Command::Stop(id) => {
+                        let samples: Vec<f32> = (0..32_000)
+                            .map(|i| {
+                                0.2 * (i as f32 * 440.0 * std::f32::consts::TAU / 16_000.0).sin()
+                            })
+                            .collect();
+                        CaptureEvent::Stopped {
+                            session_id: id,
+                            reason: CaptureStopReason::User,
+                            diagnostics: CaptureDiagnostics {
+                                callbacks: 1,
+                                frames: samples.len(),
+                                startup_xruns: 0,
+                                stream_error: None,
+                                stream_error_kind: None,
+                                fault_position: None,
+                                failed_at_start: false,
+                                timings: CaptureStopTimings {
+                                    began: Instant::now(),
+                                    stream_stop_ms: 0,
+                                    conversion_ms: 0,
+                                },
+                            },
+                            result: Ok(CapturedAudio {
+                                samples,
+                                startup_xrun: false,
+                                mid_xrun: false,
+                                max_duration_reached: false,
+                            }),
+                        }
+                    }
+                    Command::Cancel(id) => CaptureEvent::Cancelled(id),
+                };
+                if outgoing.send(event).is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            commands,
+            events,
+            level_bits: Arc::new(AtomicU32::new(0)),
+            callbacks: Arc::new(AtomicUsize::new(0)),
+            frames: Arc::new(AtomicUsize::new(0)),
+            left_ms: Arc::new(AtomicU64::new(u64::MAX)),
+            tap: Arc::new(Mutex::new(None)),
+        }
+    }
+
     /// Whole seconds left (rounded up) before the recording in progress stops by itself,
     /// measured where the stop is decided; None when nothing is being recorded.
     pub fn seconds_left(&self) -> Option<u64> {

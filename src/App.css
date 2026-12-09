@@ -66,7 +66,7 @@ footer { color: #91a4c5; font-size: 12px; margin-top: 8px; }
 .microphone-select select { display: block; margin-top: 4px; max-width: 100%; }
 .shortcut-fields { margin: 12px 0; padding: 10px 12px; border: 1px solid #344362; border-radius: 8px; }
 .shortcut-fields label { display: block; margin: 6px 0; color: #c0cce2; }
-.shortcut-fields input { display: block; width: 100%; margin-top: 4px; padding: 6px 8px; border: 1px solid #344362; border-radius: 6px; background: #101827; color: #e8efff; font: inherit; }
+.shortcut-fields input:not([type="checkbox"]) { display: block; width: 100%; margin-top: 4px; padding: 6px 8px; border: 1px solid #344362; border-radius: 6px; background: #101827; color: #e8efff; font: inherit; }
 .dictionary label { color: #c0cce2; font-size: 13px; }
 .dictionary input[type="text"] { display: block; width: 100%; margin-top: 4px; padding: 6px 8px; border: 1px solid #344362; border-radius: 6px; background: #101827; color: #e8efff; font: inherit; }
 .dictionary-preview { margin-top: 10px; }

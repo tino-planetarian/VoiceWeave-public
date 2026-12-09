@@ -940,6 +940,7 @@ pub fn run() {
                     pipeline.gate(),
                     pipeline.cancellation(),
                     pipeline.engine_status(),
+                    pipeline.session_flags(),
                 ));
                 Some(pipeline)
             } else {

@@ -19,6 +19,18 @@ pub struct Target {
 }
 
 impl Target {
+    /// A window for the pipeline's tests; nothing is ever typed into it (the test's fake
+    /// app keeps the text).
+    #[cfg(test)]
+    pub(crate) fn fake() -> Self {
+        Self {
+            foreground: 0,
+            focus: 0,
+            process_id: 0,
+            thread_id: 0,
+        }
+    }
+
     #[cfg(feature = "experimental-audio")]
     pub(crate) fn foreground_handle(self) -> usize {
         self.foreground

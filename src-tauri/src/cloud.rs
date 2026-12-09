@@ -81,6 +81,7 @@ impl Provider {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum CloudError {
     /// No API key saved for this service.
@@ -224,6 +225,7 @@ impl Drop for Handle {
 
 /// The steps of one HTTPS request, as the diagnostics name them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum Step {
     /// Opening WinHTTP and the request (no network yet).
@@ -241,6 +243,7 @@ pub enum Step {
 /// the text or the key. A stalled request took 65 s for 7 s of speech with nothing to say
 /// where (2026-12-09); this tells the steps apart.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(default)]
 pub struct CloudTrace {
     pub model: String,
@@ -267,6 +270,7 @@ pub struct CloudTrace {
 
 /// Points in the send step, in ms from its start (None: not reached or not reported).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(default)]
 pub struct SendMarks {
     /// Looking for a proxy (automatic proxy detection).

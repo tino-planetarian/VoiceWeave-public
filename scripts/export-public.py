@@ -31,6 +31,8 @@ ROOT = Path(__file__).resolve().parent.parent
 PUBLIC_REMOTE = "VoiceWeave-public"
 ALLOWED_FILES = {
     ".gitignore",
+    # Where `cargo test` writes the diagnostics' TypeScript types (src/shared/bindings).
+    ".cargo/config.toml",
     "index.html",
     "package.json",
     "package-lock.json",

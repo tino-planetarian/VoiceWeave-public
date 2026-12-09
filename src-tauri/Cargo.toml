@@ -1,6 +1,6 @@
 [package]
 name = "voiceweave"
-version = "0.3.20"
+version = "0.3.21"
 description = "Local Windows voice input"
 authors = []
 edition = "2021"
@@ -96,6 +96,9 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.audioadapter-buffers]
 opt-level = 3
+
+[dev-dependencies]
+ts-rs = "12"
 
 [[example]]
 name = "job_probe"

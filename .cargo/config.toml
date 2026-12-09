@@ -1,0 +1,6 @@
+# The TypeScript types of the diagnostics (ts-rs, written by `cargo test export_bindings`)
+# go next to the settings screen's code, with 64-bit numbers as plain numbers (the values
+# are milliseconds and counts, far below 2^53).
+[env]
+TS_RS_EXPORT_DIR = { value = "src/shared/bindings", relative = true }
+TS_RS_LARGE_INT = "number"

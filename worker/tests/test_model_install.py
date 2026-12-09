@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from voiceweave_worker import model_install
 from voiceweave_worker.model_install import (
     CATALOG, EXPECTED_FILES, OPTIONAL_CATALOGS, PRESETS, _load_catalog, verify_model_dir,
 )
@@ -80,3 +81,15 @@ def test_a_parakeet_catalog_with_another_license_is_refused(tmp_path):
     path.write_text(json.dumps(catalog), encoding="utf-8")
     with pytest.raises(ValueError):
         _load_catalog(path, "parakeet-ja")
+
+
+def test_required_files_and_licenses_match_the_shared_model_list():
+    # The settings screen and the Rust side read src/shared/model_presets.json; the
+    # worker keeps its own lists (it is built separately) and must agree with it.
+    shared = Path(__file__).resolve().parents[2] / "src" / "shared" / "model_presets.json"
+    presets = json.loads(shared.read_text(encoding="utf-8"))["presets"]
+    downloadable = {name: info for name, info in presets.items() if info.get("files")}
+    assert {name: set(info["files"]) for name, info in downloadable.items()} == {
+        name: set(files) for name, files in model_install.REQUIRED_FILES.items()
+    }
+    assert {name: info["license"] for name, info in downloadable.items()} == model_install.LICENSES

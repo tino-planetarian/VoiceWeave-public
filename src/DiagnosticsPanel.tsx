@@ -1,90 +1,32 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import type { CloudError } from "./shared/bindings/CloudError";
+import type { CloudTrace } from "./shared/bindings/CloudTrace";
+import type { DiagnosticModel } from "./shared/bindings/DiagnosticModel";
+import type { DiagnosticsSnapshot } from "./shared/bindings/DiagnosticsSnapshot";
+import type { FailureReport } from "./shared/bindings/FailureReport";
+import type { FailureStage } from "./shared/bindings/FailureStage";
+import type { FallbackReason } from "./shared/bindings/FallbackReason";
+import type { GapStats } from "./shared/bindings/GapStats";
+import type { GpuMemory } from "./shared/bindings/GpuMemory";
+import type { HistoryProblem } from "./shared/bindings/HistoryProblem";
+import type { Loudness } from "./shared/bindings/Loudness";
+import type { MemoryState } from "./shared/bindings/MemoryState";
+import type { Outcome } from "./shared/bindings/Outcome";
+import type { PolishResult } from "./shared/bindings/PolishResult";
+import type { RecognitionPath } from "./shared/bindings/RecognitionPath";
+import type { Recovery } from "./shared/bindings/Recovery";
+import type { SendMarks } from "./shared/bindings/SendMarks";
+import type { SlowRecord } from "./shared/bindings/SlowRecord";
+import type { Step } from "./shared/bindings/Step";
+import type { Timings } from "./shared/bindings/Timings";
 
-export type DiagnosticsSnapshot = {
-  revision: number;
-  latest: {
-    attempt: number;
-    model: "standard" | "accurate" | "dev_tiny" | "external" | "cloud" | "parakeet" | "parakeet_en" | "unknown";
-    outcome: "sent_unverified" | "copied_only" | "empty" | "cancelled" | "failed";
-    timings: Partial<Record<TimingKey, number | null>>;
-    startup_xruns: number | null;
-    capture_callbacks: number | null;
-    input_frames: number | null;
-    recognition_path?: "short" | "full" | "short_fallback" | null;
-    fallback_reason?: keyof typeof reasonLabels | null;
-    fillers_removed?: number | null;
-    numbers_tidied?: number | null;
-    restatements_fixed?: number | null;
-    polish?: keyof typeof polishLabels | null;
-    punctuation?: keyof typeof polishLabels | null;
-    subtitle_tail_removed?: boolean | null;
-    repeats_collapsed?: boolean | null;
-    paragraph_breaks?: number | null;
-    screen_terms?: string[] | null;
-    screen_chars?: number | null;
-    stream_parts?: number | null;
-    stream_rescued?: number | null;
-    topic_passes?: number | null;
-    compose_reference_chars?: number | null;
-    compose_revision?: boolean | null;
-    stream_failure?: string | null;
-    cloud_drafts?: CloudDraft[] | null;
-    device?: string | null;
-    gpu?: GpuMemory | null;
-    memory_start?: MemoryState | null;
-    memory_end?: MemoryState | null;
-    local_model?: string | null;
-    recovery?: "retried" | "salvaged" | "lost" | null;
-    tentative_previews?: number | null;
-    tentative_max_ms?: number | null;
-    loudness?: Loudness | null;
-    cloud_fallback?: string | null;
-    cloud_model?: string | null;
-    cloud_attempts?: CloudTrace[] | null;
-    local_used?: boolean | null;
-  } | null;
-  last_empty?: { attempt: number; loudness: Loudness | null; startup_xruns: number | null } | null;
-  last_error: FailureReport | null;
-  recent_errors?: Array<{ at: number; earlier_run: boolean; report: FailureReport }>;
-  recent_slow?: SlowRecord[];
-  history_problem?: "unreadable" | "not_set_aside" | "newer" | "locked" | "not_saved" | null;
-  gaps?: GapStats;
-  summary?: {
-    attempts: number;
-    delivered: number;
-    failed: number;
-    empty?: number;
-    fast_path: number;
-    fallback: number;
-    full_path: number;
-    fallback_reasons: Array<{ reason: keyof typeof reasonLabels; count: number }>;
-    stop_to_complete: DurationStats | null;
-    cloud?: Array<{ service: string; model: string; ok: number; failed: number; time: DurationStats | null }>;
-  };
-};
+// The diagnostics' types come from the Rust side (ts-rs, `cargo test export_bindings`); each
+// label list covers every code, so a new one cannot be shown without a label.
+export type { DiagnosticsSnapshot };
+type TimingKey = keyof Timings;
 
-type FailureReport = {
-  attempt: number;
-  stage: string;
-  code: string;
-  backend_kind: string | null;
-  fault_position?: { callback: number; audio_ms: number; xruns: number } | null;
-  memory?: MemoryState | null;
-  cloud_fallback?: string | null; cloud_attempts?: CloudTrace[] | null;
-  gpu?: GpuMemory | null;
-};
-type SlowRecord = {
-  at: number; earlier_run: boolean; attempt: number; model: keyof typeof modelLabels;
-  stop_to_complete_ms: number; audio_ms: number | null; worker_ms: number | null;
-  path: keyof typeof pathLabels | null; fallback_reason: keyof typeof reasonLabels | null;
-  memory: MemoryState | null; gpu: GpuMemory | null; local_ai?: boolean;
-  retry_ms?: number | null; polish_ms?: number | null; punctuation_ms?: number | null;
-  cloud_fallback?: string | null; local_used?: boolean | null; cloud_attempts?: CloudTrace[] | null;
-};
-type GapBand = { recordings: number; start_gaps: number; mid_gaps: number; start_failures?: number; other_faults?: number };
-// faults_since: when start-up failures and other faults began to be counted (0: not yet).
-type GapStats = { since: number; bands: GapBand[]; faults_since?: number };
+
 const bandLabels = ["80%未満", "80〜89%", "90%以上"];
 // Wall-clock times of the kept records, in the PC's own time zone.
 const when = (at: number) => new Date(at * 1000).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -99,13 +41,13 @@ function errorLine(record: { at: number; earlier_run: boolean; report: FailureRe
   ].filter(Boolean).map((part) => ` · ${part}`).join("");
   return `${when(record.at)}${runLabel(record.earlier_run)} 試行 ${report.attempt}: ${stageLabels[report.stage] ?? report.stage} / ${report.code}${report.backend_kind ? ` / ${report.backend_kind}` : ""}${position}${memory}${cloud}`;
 }
-const historyProblemLabels = {
+const historyProblemLabels: Record<HistoryProblem, string> = {
   unreadable: "前回までの診断履歴が壊れていて読み込めませんでした。元のファイルは diagnostics-history.broken-（数字）.json として同じフォルダーに残し、今回は空の履歴から始めています",
   not_set_aside: "前回までの診断履歴が壊れていて読み込めず、別の名前にもできませんでした。元のファイルはそのまま残し、今回の記録は保存しません",
   newer: "診断履歴は新しい版のアプリが書いたもので、読み込めませんでした。そのまま残し、今回の記録は保存しません",
   locked: "診断履歴を今は読み込めませんでした（ほかのプログラムが使用中など）。そのまま残し、今回の記録は保存しません",
   not_saved: "診断履歴を保存できませんでした。最近の記録は、起動し直すと残りません",
-} as const;
+};
 function slowLine(record: SlowRecord) {
   const parts = [`${when(record.at)}${runLabel(record.earlier_run)} 試行 ${record.attempt}: ${seconds(record.stop_to_complete_ms)}`, modelLabels[record.model]];
   if (record.audio_ms != null) parts.push(`録音 ${(record.audio_ms / 1000).toFixed(1)} 秒`);
@@ -137,9 +79,6 @@ function gapLines(gaps: GapStats) {
   return lines;
 }
 
-type DurationStats = { count: number; median_ms: number; p90_ms: number; max_ms: number };
-type GpuMemory = { used_mb: number; total_mb: number; ollama: boolean; other_programs: number };
-type MemoryState = { load_percent: number; available_mb: number; commit_percent: number };
 // Same limits as the automatic fall-back to the rules (src-tauri/src/memory_gate.rs).
 function memoryLine(memory: MemoryState) {
   const tight = memory.load_percent >= 90 || memory.commit_percent >= 92 || memory.available_mb < 1024;
@@ -152,18 +91,12 @@ function memoryLines(latest: { memory_start?: MemoryState | null; memory_end?: M
   if (latest.memory_end) lines.push(`処理完了時のメモリ: ${memoryLine(latest.memory_end)}`);
   return lines;
 }
-const cloudFallbackLabels: Record<string, string> = {
+const cloudFallbackLabels: Record<CloudError, string> = {
   no_key: "APIキー未登録", unreachable: "接続できない", timeout: "応答が遅い", unauthorized: "APIキーが無効",
   limited: "利用上限", rejected: "要求を受け付けない", bad_response: "応答を読めない", empty: "応答が空",
 };
-type CloudTrace = {
-  model: string; send_ms: number | null; wait_ms: number | null; read_ms: number | null;
-  status: number | null; stopped_in: "open" | "send" | "wait" | "read" | null;
-  error_code: number | null; abandoned: boolean;
-  open_ms?: number | null; marks?: Partial<Record<keyof typeof markLabels, number | null>> | null;
-};
 // Points inside the send step, in the order WinHTTP passes them.
-const markLabels = {
+const markLabels: Record<keyof SendMarks, string> = {
   proxy_ms: "プロキシ検出", resolving_ms: "名前解決開始", resolved_ms: "名前解決済み", connecting_ms: "接続開始",
   connected_ms: "接続済み", sending_ms: "送信開始", sent_ms: "送信完了",
 } as const;
@@ -174,7 +107,7 @@ function marksLine(marks: CloudTrace["marks"]) {
     .map((key) => `${markLabels[key]} ${seconds(marks[key])}`);
   return seen.length ? `［送信の内訳: ${seen.join(" → ")}］` : "";
 }
-const cloudStepLabels: Record<string, string> = { open: "準備", send: "接続・送信", wait: "返事待ち", read: "受信" };
+const cloudStepLabels: Record<Step, string> = { open: "準備", send: "接続・送信", wait: "返事待ち", read: "受信" };
 // Times only: where a slow or failed cloud request stopped (2026-12-09).
 function cloudAttemptLine(trace: CloudTrace) {
   const parts = [`接続・送信 ${seconds(trace.send_ms)}`, `返事待ち ${seconds(trace.wait_ms)}`, `受信 ${seconds(trace.read_ms)}`];
@@ -185,7 +118,6 @@ function cloudAttemptLine(trace: CloudTrace) {
 function localUsedLine(used: boolean | null | undefined) {
   return used == null ? null : used ? "このPCでも同時に認識し、その結果を使用" : "このPCでも同時に認識（クラウドの結果を使用）";
 }
-type Loudness = { peak_db: number; voiced_ms: number; audio_ms: number };
 function loudnessLine(loudness: Loudness) {
   const verdict = loudness.peak_db <= -50 ? "（ほぼ無音: マイクの選択・音量・ミュートを確認）"
     : loudness.voiced_ms < 300 ? "（声らしい音がほとんどない）" : "";
@@ -199,12 +131,11 @@ function gpuLine(gpu: GpuMemory) {
     + (others ? `（${others}）` : "")
     + (free < LOW_FREE_MB ? "（空きが少なく、認識が遅くなったり止まったりするおそれ）" : "");
 }
-const recoveryLabels = {
+const recoveryLabels: Record<Recovery, string> = {
   retried: "認識に一度失敗したため、認識エンジンを準備し直して録音全体をもう一度認識しました",
   salvaged: "もう一度の認識にも失敗したため、話している間に認識できた部分をクリップボードにコピーしました（最後の部分は含まれません）",
   lost: "もう一度の認識にも失敗し、話している間に認識できた部分もなかったため、入力していません",
 };
-type CloudDraft = { service: string; model: string; ms: number; ok: boolean; fallback?: boolean };
 const serviceLabels: Record<string, string> = { openai: "OpenAI", anthropic: "Anthropic" };
 const service = (name: string) => serviceLabels[name] ?? name;
 const streamFailureLabels: Record<string, string> = {
@@ -231,10 +162,6 @@ function SummaryView({ summary }: { summary: NonNullable<DiagnosticsSnapshot["su
   </div>;
 }
 
-type TimingKey = "capture_start_ms" | "audio_duration_ms" | "stop_queue_ms"
-  | "stream_stop_ms" | "conversion_ms" | "worker_roundtrip_ms" | "worker_total_ms"
-  | "worker_frontend_ms" | "worker_decode_ms" | "retry_ms" | "processing_ms" | "delivery_ms"
-  | "stop_to_complete_ms" | "polish_ms" | "punctuation_ms";
 
 export function newerDiagnostics(current: DiagnosticsSnapshot | null, incoming: DiagnosticsSnapshot): DiagnosticsSnapshot {
   return current && current.revision > incoming.revision ? current : incoming;
@@ -243,27 +170,27 @@ export function newerDiagnostics(current: DiagnosticsSnapshot | null, incoming: 
 // Whisper's fast/full 30-second path does not exist for Parakeet; the row would mislead.
 const isParakeet = (model: string) => model === "parakeet" || model === "parakeet_en";
 const seconds = (ms: number | null | undefined) => ms == null ? "未計測" : `${(ms / 1000).toFixed(3)} 秒`;
-const pathLabels = {
+const pathLabels: Record<RecognitionPath, string> = {
   short: "高速処理（録音の長さだけを処理）",
   full: "通常処理（毎回30秒分を処理）",
   short_fallback: "通常処理（30秒分）に切り替え",
 };
-const reasonLabels = {
+const reasonLabels: Record<FallbackReason, string> = {
   empty: "結果が空", too_long: "長い録音（25秒超）のため最初から通常処理。失敗ではありません", token_limit: "出力が長すぎる",
   compression: "同じ内容の繰り返し", low_confidence: "認識の確信度が低い",
   no_speech: "音声がない可能性", too_dense: "話した長さに対して文字が多すぎる（繰り返しの疑い）", repeat: "同じ言葉の繰り返しを確かめるため、確実な通常処理で文字起こし", exception: "処理中の例外",
 };
-const polishLabels = {
+const polishLabels: Record<PolishResult, string> = {
   drafted: "下書きを作成", cancelled: "取消", not_local: "接続先がこのPCではない",
   unreachable: "Ollamaに接続できない", timeout: "時間切れ", rejected: "Ollamaがエラーを返した",
   bad_response: "応答を読み取れない", empty: "結果が空", changed: "文字が変わったため不採用",
 };
-const modelLabels = { standard: "標準（turbo）", accurate: "高精度（large-v3）", dev_tiny: "検証用（tiny）", external: "開発用指定", cloud: "クラウド（Groq）", parakeet: "Parakeet 日本語", parakeet_en: "Parakeet 英語（英語ショートカット）", unknown: "不明" };
-const outcomeLabels = {
+const modelLabels: Record<DiagnosticModel, string> = { standard: "標準（turbo）", accurate: "高精度（large-v3）", dev_tiny: "検証用（tiny）", external: "開発用指定", cloud: "クラウド（Groq）", parakeet: "Parakeet 日本語", parakeet_en: "Parakeet 英語（英語ショートカット）", unknown: "不明" };
+const outcomeLabels: Record<Outcome, string> = {
   sent_unverified: "貼り付けキー送信済み（挿入は未確認）",
   copied_only: "コピーのみ", empty: "認識結果なし", cancelled: "取消", failed: "失敗",
 };
-const stageLabels: Record<string, string> = {
+const stageLabels: Record<FailureStage, string> = {
   capture_start: "録音開始", capture_stop: "録音停止", capture_stream: "音声取得・変換",
   overlay: "録音表示", worker: "認識ワーカー", delivery: "コピー・入力",
 };

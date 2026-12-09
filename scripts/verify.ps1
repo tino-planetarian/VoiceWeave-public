@@ -1,6 +1,10 @@
 $ErrorActionPreference = 'Stop'
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location -LiteralPath $projectRoot
+# The diagnostics' TypeScript types are written from the Rust ones first, so the
+# type check below sees a change on either side (src/shared/bindings, ts-rs).
+& cargo test --manifest-path src-tauri/Cargo.toml --lib export_bindings
+if ($LASTEXITCODE -ne 0) { throw 'TypeScript types from Rust could not be written' }
 & npm.cmd run typecheck
 if ($LASTEXITCODE -ne 0) { throw 'TypeScript check failed' }
 & node --test scripts/test-diagnostics-ui.cjs scripts/test-gpu-ui.cjs scripts/test-model-ui.cjs scripts/test-microphone-ui.cjs scripts/test-dictionary-ui.cjs scripts/test-shortcut-ui.cjs scripts/test-polish-ui.cjs scripts/test-settings-merge.cjs

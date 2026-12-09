@@ -1,24 +1,11 @@
 import { useState } from "react";
 import { progressPercent, type CudaOutcome, type CudaProgress } from "./GpuPanel";
+import { modelName, modelSize } from "./shared/modelPresets";
 
 export type ModelAvailability = { preset: string; files_present: boolean; location: "managed" | "development" | null };
 
-// What each model being installed is called and about how much it downloads.
-const modelNames: Record<string, string> = {
-  standard: "標準モデル（turbo）",
-  accurate: "高精度モデル（large-v3）",
-  "parakeet-ja": "Parakeet 日本語のモデル",
-  "parakeet-en": "英語のモデル（Parakeet 英語版）",
-};
-const modelSizes: Record<string, string> = {
-  standard: "約1.6GB",
-  accurate: "約3GB",
-  "parakeet-ja": "約0.6GB",
-  "parakeet-en": "約0.7GB",
-};
-
 function phaseLabel(phase: string, preset: string | null): string {
-  const size = preset ? modelSizes[preset] : undefined;
+  const size = preset ? modelSize(preset) : undefined;
   switch (phase) {
     case "starting": return "準備しています";
     case "downloading": return `ダウンロード中（${size ? `${size}。` : ""}回線によっては数分〜数十分かかります）`;
@@ -36,7 +23,7 @@ export function ModelProgress({ preset, progress, onCancel }: {
   onCancel: () => void;
 }) {
   const percent = progressPercent(progress);
-  const name = preset ? modelNames[preset] : undefined;
+  const name = preset ? modelName(preset) : undefined;
   return <>
     <p role="status">{name ? `${name}: ` : ""}{phaseLabel(progress?.phase ?? "starting", preset)}{percent === null ? "…" : `（${percent}%）`}</p>
     <progress max={100} value={percent ?? undefined} aria-label="モデル導入の進み具合" />

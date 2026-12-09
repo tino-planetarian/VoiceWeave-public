@@ -1,4 +1,5 @@
-"""Deliberately malformed worker replies for a Rust process-boundary probe."""
+"""A fake recognizer for Rust: malformed replies for the process-boundary probes, and a
+working one for the pipeline's tests (scenario "pipeline")."""
 
 import json
 import struct
@@ -27,6 +28,29 @@ def read_request() -> dict:
     return header
 
 
+def serve_pipeline() -> None:
+    """A recognizer for the pipeline's tests (Rust): every recording longer than the
+    one-second readiness check reads as the same fixed words."""
+    while True:
+        request = read_request()
+        kind = request["kind"]
+        if kind in ("prepare", "prepare_english"):
+            send("ready", request["request_id"], device="cpu")
+        elif kind == "transcribe":
+            text = FIXED_TEXT if request["sample_count"] > 16_000 else ""
+            send("result", request["request_id"], session_id=request["session_id"], raw_text=text)
+        elif kind == "stream_step":
+            send("stream_result", request["request_id"], session_id=request["session_id"])
+        elif kind == "shutdown":
+            send("bye", request["request_id"])
+            return
+        else:
+            raise SystemExit(4)
+
+
+FIXED_TEXT = "試験の文章です"
+
+
 def main() -> None:
     scenario = sys.argv[1]
     if scenario == "bad_hello":
@@ -37,6 +61,9 @@ def main() -> None:
         return
     send("hello", None, worker_version="fake-1")
     if scenario == "eof":
+        return
+    if scenario == "pipeline":
+        serve_pipeline()
         return
     request = read_request()
     if scenario in ("transcribe_eof", "transcribe_recover", "transcribe_measured"):

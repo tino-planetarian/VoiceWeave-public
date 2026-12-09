@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "presets": {
+    "standard": {
+      "label": "標準（turbo）",
+      "model_name": "標準モデル（turbo）",
+      "size": "約1.6GB",
+      "engine": "whisper",
+      "trial": false,
+      "license": "mit",
+      "files": ["config.json", "model.bin", "preprocessor_config.json", "tokenizer.json", "vocabulary.json"]
+    },
+    "accurate": {
+      "label": "高精度（large-v3）",
+      "model_name": "高精度モデル（large-v3）",
+      "size": "約3GB",
+      "engine": "whisper",
+      "trial": false,
+      "license": "mit",
+      "files": ["config.json", "model.bin", "preprocessor_config.json", "tokenizer.json", "vocabulary.json"]
+    },
+    "dev-tiny": {
+      "label": "検証用（tiny）",
+      "engine": "whisper",
+      "trial": false
+    },
+    "external": {
+      "label": "開発用指定フォルダー",
+      "engine": "whisper",
+      "trial": false
+    },
+    "parakeet-ja": {
+      "label": "Parakeet 日本語（試験中）",
+      "model_name": "Parakeet 日本語のモデル",
+      "size": "約0.6GB",
+      "engine": "nemo_ctc",
+      "trial": true,
+      "license": "cc-by-4.0",
+      "files": ["model.int8.onnx", "tokens.txt"]
+    },
+    "parakeet-en": {
+      "label": "英語のモデル（Parakeet 英語版）",
+      "model_name": "英語のモデル（Parakeet 英語版）",
+      "size": "約0.7GB",
+      "engine": "nemo_transducer",
+      "trial": false,
+      "license": "cc-by-4.0",
+      "files": ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"]
+    }
+  }
+}

@@ -23,35 +23,46 @@ pub struct ModelFile {
     pub sha256: String,
 }
 
-/// The files a preset's catalog must list, and its license.
-fn catalog_contract(preset: &str) -> (&'static [&'static str], &'static str) {
-    match preset {
-        // NVIDIA Parakeet as published by sherpa-onnx.
-        "parakeet-ja" => (&["model.int8.onnx", "tokens.txt"], "cc-by-4.0"),
-        ENGLISH_PRESET => (
-            &[
-                "encoder.int8.onnx",
-                "decoder.int8.onnx",
-                "joiner.int8.onnx",
-                "tokens.txt",
-            ],
-            "cc-by-4.0",
-        ),
-        _ => (
-            &[
-                "config.json",
-                "model.bin",
-                "preprocessor_config.json",
-                "tokenizer.json",
-                "vocabulary.json",
-            ],
-            "mit",
-        ),
-    }
+/// What each model is (`src/shared/model_presets.json`, also read by the settings screen
+/// and checked against the worker's lists by its tests): its engine, whether it is on
+/// trial, and for a downloadable one the files its catalog must list and its license.
+#[derive(Deserialize)]
+struct PresetFile {
+    schema_version: u32,
+    presets: std::collections::BTreeMap<String, PresetInfo>,
+}
+
+#[derive(Deserialize)]
+struct PresetInfo {
+    engine: String,
+    trial: bool,
+    license: Option<String>,
+    #[serde(default)]
+    files: Vec<String>,
+}
+
+fn preset_info(preset: &str) -> Option<&'static PresetInfo> {
+    static PRESETS_FILE: std::sync::LazyLock<PresetFile> = std::sync::LazyLock::new(|| {
+        let file: PresetFile =
+            serde_json::from_str(include_str!("../../src/shared/model_presets.json"))
+                .expect("model_presets.json");
+        assert_eq!(file.schema_version, 1, "model_presets.json schema");
+        file
+    });
+    PRESETS_FILE.presets.get(preset)
+}
+
+/// The files a preset's catalog must list, and its license (none: no catalog accepted).
+fn catalog_contract(preset: &str) -> Option<(&'static [String], &'static str)> {
+    let info = preset_info(preset)?;
+    let license = info.license.as_deref()?;
+    (!info.files.is_empty()).then_some((info.files.as_slice(), license))
 }
 
 fn valid_catalog(catalog: &ModelCatalog, preset: &str) -> bool {
-    let (required, license) = catalog_contract(preset);
+    let Some((required, license)) = catalog_contract(preset) else {
+        return false;
+    };
     let hex = |text: &str, size| {
         text.len() == size
             && text
@@ -150,9 +161,11 @@ pub fn catalog(preset: &str) -> Option<&'static ModelCatalog> {
 /// Presets the settings screen lists, in display order.
 pub const PRESETS: [&str; 4] = ["standard", "accurate", "dev-tiny", "parakeet-ja"];
 
-/// Candidates on trial (development only): listed once their folder is in place, each
-/// in a folder of its own name under the model root.
-pub const TRIAL_PRESETS: [&str; 1] = ["parakeet-ja"];
+/// A candidate on trial (development only): listed once its folder is in place, in a
+/// folder of its own name under the model root.
+pub fn is_trial(preset: &str) -> bool {
+    preset_info(preset).is_some_and(|info| info.trial)
+}
 
 /// The English recognizer (Parakeet English, a transducer), loaded next to the main one
 /// when the English shortcut is on. Not a preset: it is never the main recognizer.
@@ -161,11 +174,7 @@ pub const ENGLISH_PRESET: &str = "parakeet-en";
 /// The recognizer a preset runs on: Whisper (faster-whisper), or Parakeet on sherpa-onnx
 /// (worker `sherpa_engine.py`, CPU only).
 pub fn engine(preset: &str) -> &'static str {
-    match preset {
-        "parakeet-ja" => "nemo_ctc",
-        ENGLISH_PRESET => "nemo_transducer",
-        _ => "whisper",
-    }
+    preset_info(preset).map_or("whisper", |info| info.engine.as_str())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -393,7 +402,7 @@ pub fn verify(selection: &ModelSelection) -> Result<(), ModelError> {
     if !matches!(
         selection.preset.as_str(),
         "standard" | "accurate" | "dev-tiny" | "external"
-    ) && !TRIAL_PRESETS.contains(&selection.preset.as_str())
+    ) && !is_trial(&selection.preset)
         && selection.preset != ENGLISH_PRESET
     {
         return Err(ModelError::Unsupported);
@@ -415,6 +424,23 @@ pub fn verify(selection: &ModelSelection) -> Result<(), ModelError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_listed_model_is_described_in_the_shared_file() {
+        for preset in PRESETS.into_iter().chain([ENGLISH_PRESET, "external"]) {
+            assert!(preset_info(preset).is_some(), "{preset}");
+        }
+        assert_eq!(engine("standard"), "whisper");
+        assert_eq!(engine("parakeet-ja"), "nemo_ctc");
+        assert_eq!(engine(ENGLISH_PRESET), "nemo_transducer");
+        assert_eq!(engine("not-listed"), "whisper");
+        assert!(is_trial("parakeet-ja") && !is_trial("standard") && !is_trial(ENGLISH_PRESET));
+        // Only the downloadable models accept a catalog.
+        for preset in ["standard", "accurate", "parakeet-ja", ENGLISH_PRESET] {
+            assert!(catalog_contract(preset).is_some(), "{preset}");
+        }
+        assert!(catalog_contract("dev-tiny").is_none() && catalog_contract("external").is_none());
+    }
 
     #[test]
     fn packaged_catalog_rejects_unsafe_metadata() {

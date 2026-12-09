@@ -12,7 +12,7 @@ Windows専用の常駐アプリ。Tauri 2（Rust）＋ React / TypeScript の画
 
 - `src/`（画面、React）: `App.tsx`（設定画面の本体）、`PolishPanel.tsx`（整形）、`RecognitionMode.tsx`（認識の方式）、`ModelPanel.tsx`・`GpuPanel.tsx`（モデルとGPU部品の導入）、`DictionaryEditor.tsx`、`DiagnosticsPanel.tsx`、`OllamaGuide.tsx`。
 - `src-tauri/src/`（Rust）:
-  - `pipeline.rs`: 録音→認識→入力の中核。状態は `coordinator.rs`。
+  - `pipeline/`: 録音→認識→入力の中核（主ループは `mod.rs`、録音の出来事ごとの処理は `events.rs`、認識は `recognize.rs`、入力は `delivery.rs`、アプリ本体〔設定・画面・入力〕への依存は `host.rs` に集め、試験では偽物に差し替える。ゲート・Esc・録音中の表示の同期は `phase.rs`）。モデルの一覧は `src/shared/model_presets.json`、診断の画面の型はRustから自動生成（`src/shared/bindings`、`cargo test export_bindings`。手で直さない）。状態は `coordinator.rs`。
   - `recording.rs`（録音）、`streaming.rs`（話しながらの認識）、`worker.rs`（ワーカーとの通信）、`engine.rs`（モデルの切り替えと巻き戻し）。
   - 後処理: `postprocess.rs`（暴走・決まり文句・言いよどみ）、`dictionary.rs`、`glossary.rs`、`spoken.rs`（言い直し・数字）、句読点は規則か `polish.rs`（Ollama）。
   - `polish.rs`（整形の指示とOllama通信）、`cloud.rs`（OpenAI・Anthropic・Groq）、`ollama.rs`・`ollama_install.rs`。

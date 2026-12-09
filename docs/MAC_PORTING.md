@@ -32,7 +32,7 @@ VoiceWeave は Windows 用のアプリですが、土台の Tauri 2 は macOS �
 | 画面（`src/` の React） | 設定、辞書、診断、録音中の小窓の表示 | 文言が Windows 前提（F8、Ctrl、タスクトレイ、GPU の案内など）。小窓の窓の作り方は `overlay.rs` 側 |
 | 後処理（`dictionary.rs`、`postprocess.rs`、`spoken.rs`、`glossary.rs`） | 辞書・言いよどみ・数字などの文字列処理 | 文字列だけを扱うので、Mac 固有の作業は少ない見込み |
 | 整形（`polish.rs`、`ollama.rs`） | 整形の指示、Ollama との通信の中身 | Ollama の起動や導入の確認方法（`ollama_install.rs` は Windows 用の導入手順） |
-| 録音の中核（`pipeline.rs`、`coordinator.rs`、`recording.rs`、`streaming.rs`） | 録音 → 認識 → 後処理 → 入力の流れと状態の管理 | 入力先の取得・入力・画面の読み取りなど、Windows 用の部品を呼んでいる |
+| 録音の中核（`pipeline/`、`coordinator.rs`、`recording.rs`、`streaming.rs`） | 録音 → 認識 → 後処理 → 入力の流れと状態の管理 | 入力先の取得・入力・画面の読み取りなど、Windows 用の部品を呼んでいる。アプリ本体への依存は `pipeline/host.rs` の `App` に集まっている |
 | 録音（`audio.rs`） | `cpal` を使った録音。`cpal` 自体は macOS にも対応 | マイクの許可、Mac のマイクでの音切れ（Xrun）や遅れの確認。録音スレッドの優先度を上げる部分は Windows 専用 |
 | 認識部品（`worker/`、Python） | 通信の仕組み、Parakeet（`sherpa-onnx`）と Whisper（`faster-whisper`）の呼び出し | 両ライブラリには macOS 向けの配布があるが、この組み合わせでの動作は未確認。PyInstaller での固め方、モデルの導入手順の確認 |
 
@@ -73,7 +73,7 @@ AGENTS.md の「守る約束」は、Mac 版でも**緩めずに**守ってく�
   - 修飾キーが 1 秒以内に離されなかった
   - クリップボードが他から書き換えられた
   - 取り消された
-- **ロック・スリープ:** 画面のロック、またはスリープからの復帰を検出したら、**録音を止めます**。その回の結果は**入力せず、クリップボードにコピーだけ**します（`session_guard.rs`、`pipeline.rs` の `keep_after_lock`）。ロック解除後に、同じ窓へ勝手に入力されるのを防ぐためです。
+- **ロック・スリープ:** 画面のロック、またはスリープからの復帰を検出したら、**録音を止めます**。その回の結果は**入力せず、クリップボードにコピーだけ**します（`session_guard.rs`、`pipeline/mod.rs` の `keep_after_lock`）。ロック解除後に、同じ窓へ勝手に入力されるのを防ぐためです。
 - **記録:** 音声・認識した文章・辞書・ウィンドウ名を、ログ・診断・Git に残しません。
 - **API キー:** ファイル・ログ・画面に出しません。Windows 版は資格情報マネージャーに保存しています。Mac では Keychain を使うのが自然です。
 

@@ -13,6 +13,7 @@ pub fn elapsed_ms(start: Instant) -> u64 {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum DiagnosticModel {
     Standard,
@@ -42,6 +43,7 @@ impl DiagnosticModel {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     SentUnverified,
@@ -52,6 +54,7 @@ pub enum Outcome {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum FailureStage {
     CaptureStart,
@@ -63,6 +66,7 @@ pub enum FailureStage {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum FailureCode {
     NoInputDevice,
@@ -95,6 +99,7 @@ pub enum FailureCode {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum BackendKind {
     DeviceBusy,
@@ -113,6 +118,7 @@ pub enum BackendKind {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct FailureReport {
     pub attempt: u64,
     pub stage: FailureStage,
@@ -134,6 +140,7 @@ pub struct FailureReport {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct MemoryState {
     /// Percent of physical memory in use.
     pub load_percent: u32,
@@ -162,6 +169,7 @@ impl MemoryState {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct FaultPosition {
     /// Data callbacks delivered before the fatal error (0 = before any audio arrived).
     pub callback: usize,
@@ -173,6 +181,7 @@ pub struct FaultPosition {
 
 /// Which recognition path produced the text. Fixed values only.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum RecognitionPath {
     /// Encoder ran on the recorded length only.
@@ -196,6 +205,7 @@ impl RecognitionPath {
 
 /// Why the fast path was not trusted. Fixed values from the worker only.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum FallbackReason {
     Empty,
@@ -228,6 +238,7 @@ impl FallbackReason {
 }
 
 #[derive(Clone, Default, Debug, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct Timings {
     pub capture_start_ms: Option<u64>,
     pub audio_duration_ms: Option<u64>,
@@ -251,6 +262,7 @@ pub struct Timings {
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct AttemptReport {
     pub attempt: u64,
     pub model: DiagnosticModel,
@@ -333,6 +345,7 @@ pub struct AttemptReport {
 
 /// A recording that failed, apart from a gap in the middle. Fixed values only.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum CaptureFault {
     /// More gaps at the start than tolerated: the device was not delivering audio.
@@ -345,6 +358,7 @@ pub enum CaptureFault {
 /// sounded like a voice (louder than -45 dB). Tells a silent microphone from speech the
 /// recognizer could not read.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct Loudness {
     pub peak_db: i32,
     pub voiced_ms: u64,
@@ -379,6 +393,7 @@ pub fn loudness(samples: &[f32]) -> Loudness {
 /// The last recording that gave no text, kept (like the last error) after later
 /// attempts, since the user often looks only after several more.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct EmptyReport {
     pub attempt: u64,
     pub loudness: Option<Loudness>,
@@ -387,6 +402,7 @@ pub struct EmptyReport {
 
 /// What happened after a recognition failure. Fixed values only.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum Recovery {
     /// Recognized again from the start after restarting the engine.
@@ -398,6 +414,7 @@ pub enum Recovery {
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct CloudDraft {
     /// "openai" or "anthropic".
     pub service: String,
@@ -411,6 +428,7 @@ pub struct CloudDraft {
 
 /// Per cloud model since start: how often it answered, and how fast.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct CloudStats {
     pub service: String,
     pub model: String,
@@ -421,6 +439,7 @@ pub struct CloudStats {
 }
 
 #[derive(Clone, Default, Debug, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct DiagnosticsSnapshot {
     pub revision: u64,
     pub latest: Option<AttemptReport>,
@@ -442,6 +461,7 @@ pub struct DiagnosticsSnapshot {
 
 /// Why the kept history may not be complete (review 2026-12, N-09).
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum HistoryProblem {
     /// The file was broken: it was set aside (`diagnostics-history.broken-<time>.json`),
@@ -468,6 +488,7 @@ enum ReadProblem {
 
 /// A recent error, kept across restarts. `at` is the wall-clock time (Unix seconds).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct ErrorRecord {
     pub at: u64,
     /// Recorded before the app was last started (the attempt number is from then).
@@ -479,6 +500,7 @@ pub struct ErrorRecord {
 /// A recording that took long from stop to text, kept across restarts. Times and fixed
 /// codes only: no names from the settings (review 2026-12, N-10).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct SlowRecord {
     pub at: u64,
     #[serde(default)]
@@ -516,6 +538,7 @@ pub struct SlowRecord {
 
 /// Recordings and the gaps in them, for one range of memory use at the start.
 #[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct GapBand {
     pub recordings: u64,
     /// Recordings with a gap in the first 0.1 s (before speech; only a warning).
@@ -532,6 +555,7 @@ pub struct GapBand {
 }
 
 #[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct GapStats {
     /// When counting began (Unix seconds; 0: nothing counted yet).
     pub since: u64,
@@ -659,12 +683,14 @@ fn push_recent<T>(list: &mut Vec<T>, item: T) {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct ReasonCount {
     pub reason: FallbackReason,
     pub count: u64,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct DurationStats {
     /// Number of durations behind the statistics (the most recent ones only).
     pub count: usize,
@@ -674,6 +700,7 @@ pub struct DurationStats {
 }
 
 #[derive(Clone, Default, Debug, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct SessionSummary {
     pub attempts: u64,
     /// Text was sent or copied.
