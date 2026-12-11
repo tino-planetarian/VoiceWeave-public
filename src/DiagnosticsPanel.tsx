@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { CloudError } from "./shared/bindings/CloudError";
+import type { CaptureFault } from "./shared/bindings/CaptureFault";
 import type { CloudTrace } from "./shared/bindings/CloudTrace";
 import type { DiagnosticModel } from "./shared/bindings/DiagnosticModel";
 import type { DiagnosticsSnapshot } from "./shared/bindings/DiagnosticsSnapshot";
+import type { EscapeStats } from "./shared/bindings/EscapeStats";
 import type { FailureReport } from "./shared/bindings/FailureReport";
 import type { FailureStage } from "./shared/bindings/FailureStage";
 import type { FallbackReason } from "./shared/bindings/FallbackReason";
@@ -28,12 +30,31 @@ type TimingKey = keyof Timings;
 
 
 const bandLabels = ["80%未満", "80〜89%", "90%以上"];
+// How the latest recording's audio stopped, when it did (review 2026-12-10, A3-07).
+const captureFaultLabels: Record<CaptureFault, string> = {
+  startup_gaps: "録音の開始直後に音声の欠落が続き、録音できませんでした",
+  other: "録音中に音声を取得できなくなりました（音切れ以外の理由）",
+};
+function captureLine(report: { audio_gap: boolean | null; capture_fault: CaptureFault | null }) {
+  if (report.audio_gap) return "録音の途中で音声が途切れました（途中の音切れ）";
+  return report.capture_fault ? captureFaultLabels[report.capture_fault] : null;
+}
+// How giving Esc back before input went (review 2026-12-10, C3-02). Shown only once
+// something went wrong; input goes ahead either way.
+function escapeLine(stats: EscapeStats | undefined) {
+  if (!stats || stats.since === 0) return null;
+  const missed = stats.not_posted + stats.timed_out + stats.unregister_failed;
+  if (missed === 0) return null;
+  return `入力の前にEscを返せなかった回数（${when(stats.since)} から）: 依頼を送れず ${stats.not_posted} / 0.2秒で返し終わらず ${stats.timed_out} / Windowsが解除を拒否 ${stats.unregister_failed}（返せた回数 ${stats.released}）`;
+}
+// Errors after the first fatal one, which alone decides the kind (C3-07).
+const laterFaults = (count: number | undefined) => count ? ` / その後のエラー ${count} 回` : "";
 // Wall-clock times of the kept records, in the PC's own time zone.
 const when = (at: number) => new Date(at * 1000).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 const runLabel = (earlier: boolean) => earlier ? "（前回までの起動）" : "";
 function errorLine(record: { at: number; earlier_run: boolean; report: FailureReport }) {
   const { report } = record;
-  const position = report.fault_position ? ` · 録音開始から ${(report.fault_position.audio_ms / 1000).toFixed(2)} 秒` : "";
+  const position = report.fault_position ? ` · 録音開始から ${(report.fault_position.audio_ms / 1000).toFixed(2)} 秒${laterFaults(report.fault_position.later_faults)}` : "";
   const memory = report.memory ? ` · メモリ ${report.memory.load_percent}%（仮想 ${report.memory.commit_percent}%）` : "";
   const cloud = [
     report.cloud_fallback ? `クラウドで認識できず（${cloudFallbackLabels[report.cloud_fallback] ?? report.cloud_fallback}）` : null,
@@ -93,7 +114,7 @@ function memoryLines(latest: { memory_start?: MemoryState | null; memory_end?: M
 }
 const cloudFallbackLabels: Record<CloudError, string> = {
   no_key: "APIキー未登録", unreachable: "接続できない", timeout: "応答が遅い", unauthorized: "APIキーが無効",
-  limited: "利用上限", rejected: "要求を受け付けない", bad_response: "応答を読めない", empty: "応答が空",
+  limited: "利用上限", rejected: "要求を受け付けない", bad_response: "応答を読めない", empty: "応答が空", late: "PCの結果を先に採用",
 };
 // Points inside the send step, in the order WinHTTP passes them.
 const markLabels: Record<keyof SendMarks, string> = {
@@ -220,7 +241,7 @@ export function diagnosticsText(snapshot: DiagnosticsSnapshot | null): string {
   }
   if (failure) {
     lines.push("", `最後のエラー（試行 ${failure.attempt}）: ${stageLabels[failure.stage] ?? failure.stage} / ${failure.code}${failure.backend_kind ? ` / ${failure.backend_kind}` : ""}`);
-    if (failure.fault_position) lines.push(`  発生位置: 録音開始から ${(failure.fault_position.audio_ms / 1000).toFixed(2)} 秒 / 音声受信 ${failure.fault_position.callback} 回目の後 / 欠落通知 ${failure.fault_position.xruns} 回`);
+    if (failure.fault_position) lines.push(`  発生位置: 録音開始から ${(failure.fault_position.audio_ms / 1000).toFixed(2)} 秒 / 音声受信 ${failure.fault_position.callback} 回目の後 / 欠落通知 ${failure.fault_position.xruns} 回${laterFaults(failure.fault_position.later_faults)}`);
     if (failure.memory) lines.push(`  メモリ: 使用率 ${failure.memory.load_percent}% / 空き ${(failure.memory.available_mb / 1024).toFixed(1)} GB / 仮想メモリ ${failure.memory.commit_percent}%`);
     if (failure.gpu) lines.push(`  GPUメモリ: ${gpuLine(failure.gpu)}`);
   }
@@ -234,11 +255,15 @@ export function diagnosticsText(snapshot: DiagnosticsSnapshot | null): string {
   if (snapshot.gaps && snapshot.gaps.since > 0) {
     lines.push("", `音切れの集計（${when(snapshot.gaps.since)} から）:`, ...gapLines(snapshot.gaps).map((line) => `  ${line}`));
   }
+  const escape = escapeLine(snapshot.escape);
+  if (escape) lines.push("", escape);
   if (empty && empty.attempt !== latest?.attempt) {
     lines.push("", `最後に文字にならなかった録音（試行 ${empty.attempt}）${empty.loudness ? `: ${loudnessLine(empty.loudness)}` : ""}`);
   }
   if (latest) {
     lines.push("", `直近（試行 ${latest.attempt}）: ${modelLabels[latest.model]} / ${outcomeLabels[latest.outcome]}`);
+    const capture = captureLine(latest);
+    if (capture) lines.push(capture);
     if (latest.recovery) lines.push(recoveryLabels[latest.recovery]);
     if (latest.device) lines.push(`認識に使った装置: ${latest.device === "cloud" ? "クラウド" : latest.device === "cuda" ? "GPU" : "CPU"}`);
     if (latest.cloud_fallback) lines.push(`クラウドで認識できず（${cloudFallbackLabels[latest.cloud_fallback] ?? latest.cloud_fallback}）、PCで認識`);
@@ -327,7 +352,8 @@ export function DiagnosticsPanel({ snapshot }: { snapshot: DiagnosticsSnapshot |
       <p><code>{failure.code}{failure.backend_kind ? ` / ${failure.backend_kind}` : ""}</code></p>
       {failure.fault_position && <p className="detail">
         発生位置: 録音開始から {(failure.fault_position.audio_ms / 1000).toFixed(2)} 秒（{failure.fault_position.callback === 0 ? "音声が届く前" : `${failure.fault_position.callback} 回目の音声受信の後`}）
-        · この録音での欠落通知: {failure.fault_position.xruns} 回</p>}
+        · この録音での欠落通知: {failure.fault_position.xruns} 回
+        {failure.fault_position.later_faults ? ` · その後のエラー: ${failure.fault_position.later_faults} 回（種類は最初のエラーで判断）` : ""}</p>}
       {failure.memory && <p className="detail">
         そのときのメモリ: 使用率 {failure.memory.load_percent}% · 空き {(failure.memory.available_mb / 1024).toFixed(1)} GB · 仮想メモリの使用 {failure.memory.commit_percent}%
         {(failure.memory.load_percent >= 90 || failure.memory.commit_percent >= 90) && "（メモリ不足の可能性が高い）"}</p>}
@@ -347,6 +373,10 @@ export function DiagnosticsPanel({ snapshot }: { snapshot: DiagnosticsSnapshot |
       {gapLines(snapshot.gaps).map((line) => <p className="detail" key={line}>{line}</p>)}
       <p className="detail">メモリの使用率が高いときほど音切れが多ければ、メモリ不足が原因と考えられます。</p>
     </div> : null}
+    {escapeLine(snapshot?.escape) && <div className="diagnostic-summary">
+      <p className="detail">{escapeLine(snapshot?.escape)}</p>
+      <p className="detail">入力はそのまま行っています。Escが入力先のアプリで効かないときの手がかりです。</p>
+    </div>}
     <MemoryApps />
     {empty && empty.attempt !== latest?.attempt && <div className="diagnostic-error" role="status">
       <p>最後に文字にならなかった録音 · 試行 {empty.attempt}</p>
@@ -356,6 +386,7 @@ export function DiagnosticsPanel({ snapshot }: { snapshot: DiagnosticsSnapshot |
     {latest ? <>
       <p>直近 · 試行 {latest.attempt} · {modelLabels[latest.model]}</p>
       <p>{outcomeLabels[latest.outcome]}</p>
+      {captureLine(latest) && <p className="detail">{captureLine(latest)}</p>}
       {latest.recovery && <p className="detail">{recoveryLabels[latest.recovery]}</p>}
       {latest.device && <p className="detail">認識に使った装置: {latest.device === "cloud" ? `クラウド（Groq${latest.cloud_model ? ` · ${latest.cloud_model}` : ""}）` : latest.device === "cuda" ? "GPU" : "CPU（GPUを使えず、認識が遅くなります）"}</p>}
       {latest.cloud_fallback && <p className="detail">クラウドで認識できず（{cloudFallbackLabels[latest.cloud_fallback] ?? latest.cloud_fallback}）、このPCで認識しました</p>}

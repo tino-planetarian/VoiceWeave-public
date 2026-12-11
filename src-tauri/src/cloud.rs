@@ -97,6 +97,9 @@ pub enum CloudError {
     Rejected,
     BadResponse,
     Empty,
+    /// Recognition only: no answer yet when this PC's text was taken after the grace
+    /// (not the deadline).
+    Late,
 }
 
 impl CloudError {
@@ -105,7 +108,7 @@ impl CloudError {
         match self {
             Self::NoKey => "APIキーが未登録です",
             Self::Unreachable => "接続できません（ネットワークを確認してください）",
-            Self::Timeout => "応答が時間内に来ませんでした",
+            Self::Timeout | Self::Late => "応答が時間内に来ませんでした",
             Self::Unauthorized => "APIキーが正しくないか、無効になっています",
             Self::Limited => "利用上限に達したか、残高が足りません",
             Self::Rejected => "要求を受け付けませんでした",
@@ -118,7 +121,9 @@ impl CloudError {
         match self {
             Self::NoKey => "外部AIのAPIキーが未登録のため、元の文を入力しました",
             Self::Unreachable => "外部AIに接続できないため、元の文を入力しました",
-            Self::Timeout => "外部AIの応答が時間内に来なかったため、元の文を入力しました",
+            Self::Timeout | Self::Late => {
+                "外部AIの応答が時間内に来なかったため、元の文を入力しました"
+            }
             Self::Unauthorized => "外部AIのAPIキーが正しくないため、元の文を入力しました",
             Self::Limited => "外部AIの利用上限か残高不足のため、元の文を入力しました",
             Self::Rejected => {
@@ -745,10 +750,11 @@ impl CloudError {
         match self {
             Self::NoKey => "GroqのAPIキーが未登録のため、このPCで認識しました",
             Self::Unreachable => "クラウドに接続できないため、このPCで認識しました",
-            Self::Timeout => "クラウドの応答が遅いため、このPCで認識しました",
+            Self::Timeout | Self::Late => "クラウドの応答が遅いため、このPCで認識しました",
             Self::Unauthorized => "GroqのAPIキーが正しくないため、このPCで認識しました",
             Self::Limited => "Groqの利用上限に達したため、このPCで認識しました",
-            Self::Rejected | Self::BadResponse | Self::Empty => {
+            Self::Empty => "クラウドでは声を聞き取れなかったため、このPCの結果を使いました",
+            Self::Rejected | Self::BadResponse => {
                 "クラウドで認識できなかったため、このPCで認識しました"
             }
         }

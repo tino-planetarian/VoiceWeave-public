@@ -166,13 +166,28 @@ impl PipelineSender {
     }
 
     pub fn dispatch(&self, handle: &AppHandle, event: HotkeyEvent) {
-        let app = &App::from(handle);
+        self.dispatch_to(&App::from(handle), event, input::capture_target);
+    }
+
+    /// `dispatch` for any app; `target` reads the window to type into (a test gives its
+    /// own).
+    pub(super) fn dispatch_to(
+        &self,
+        app: &App,
+        event: HotkeyEvent,
+        target: impl FnOnce() -> Option<Target>,
+    ) {
         if event == HotkeyEvent::Cancel {
-            self.cancel(handle);
+            self.cancel_from(app);
             return;
         }
         let received = Instant::now();
         let phase = self.gate.load(Ordering::Acquire);
+        // The last result is pasted while the recognizer is prepared again, e.g. after Esc
+        // during recognition: pasting does not need it.
+        let last_while_loading = event == HotkeyEvent::Repaste
+            && phase == LOADING
+            && self.session.last_result_while_loading();
         let allowed = match event {
             HotkeyEvent::Record
             | HotkeyEvent::Polish
@@ -180,7 +195,7 @@ impl PipelineSender {
             | HotkeyEvent::English => {
                 matches!(phase, IDLE | STARTING | RECORDING)
             }
-            HotkeyEvent::Repaste => matches!(phase, IDLE | UNAVAILABLE),
+            HotkeyEvent::Repaste => matches!(phase, IDLE | UNAVAILABLE) || last_while_loading,
             HotkeyEvent::Cancel => false,
         };
         if !allowed {
@@ -193,23 +208,38 @@ impl PipelineSender {
             notice(app, message);
             return;
         }
-        if phase == IDLE && event != HotkeyEvent::Repaste && SCREEN_LOCKED.load(Ordering::Acquire) {
+        if phase == IDLE && event != HotkeyEvent::Repaste && app.screen_locked() {
             // Nothing is recorded on the lock screen (review 2026-12-09, A2-03).
             return;
         }
         let generation = self.cancellation.load(Ordering::Acquire);
-        let target = input::capture_target();
-        if matches!(phase, IDLE | UNAVAILABLE) {
+        let target = target();
+        if matches!(phase, IDLE | UNAVAILABLE) || last_while_loading {
             // A new session, or a re-paste of the last result: typing is allowed again.
             // Re-paste after a recording that ended copy-only (a lock, a gap) and then
             // failed must not stay copy-only (review 2026-12, G-04).
             self.session.begin();
         }
+        // A recording is starting from now on, not once the pipeline gets to it: the lock
+        // watcher stops it (keep_after_lock), and a second press does not begin another
+        // session meanwhile. A lock before this is caught right before the microphone
+        // starts (review 2026-12-10, C3-01/A3-01).
+        let reserved = phase == IDLE
+            && event != HotkeyEvent::Repaste
+            && self
+                .gate
+                .compare_exchange(IDLE, STARTING, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok();
         if self
             .sender
             .try_send(PipelineCommand::Hotkey(event, target, generation, received))
             .is_err()
         {
+            if reserved {
+                let _ =
+                    self.gate
+                        .compare_exchange(STARTING, IDLE, Ordering::AcqRel, Ordering::Acquire);
+            }
             notice(app, "処理中です");
         } else if event != HotkeyEvent::Repaste && phase == RECORDING {
             // Switch immediately so the user sees that recording has stopped.
@@ -218,7 +248,10 @@ impl PipelineSender {
     }
 
     pub fn cancel(&self, handle: &AppHandle) {
-        let app = &App::from(handle);
+        self.cancel_from(&App::from(handle));
+    }
+
+    fn cancel_from(&self, app: &App) {
         self.cancellation.fetch_add(1, Ordering::AcqRel);
         if self.gate.load(Ordering::Acquire) == DELIVERING {
             notice(app, "処理の取消を試みます。完了済みの操作は戻せません");
@@ -236,7 +269,10 @@ impl PipelineSender {
     /// clipboard (see `SessionFlags::copy_only`); a recognition in progress ends the same way. Nothing
     /// happens when the app is idle. `message` is shown to the user.
     pub fn keep_after_lock(&self, handle: &AppHandle, resumed: bool) -> bool {
-        let app = &App::from(handle);
+        self.keep_after_lock_for(&App::from(handle), resumed)
+    }
+
+    pub(super) fn keep_after_lock_for(&self, app: &App, resumed: bool) -> bool {
         let phase = self.gate.load(Ordering::Acquire);
         if phase == DELIVERING {
             // The text may be about to be typed: the cancellation checked right before the
@@ -295,7 +331,10 @@ impl PipelineSender {
 
     pub fn copy_last_result(&self, handle: &AppHandle) {
         let app = &App::from(handle);
-        if !matches!(self.gate.load(Ordering::Acquire), IDLE | UNAVAILABLE) {
+        let phase = self.gate.load(Ordering::Acquire);
+        if !matches!(phase, IDLE | UNAVAILABLE)
+            && !(phase == LOADING && self.session.last_result_while_loading())
+        {
             notice(app, "処理中です");
             return;
         }
@@ -387,6 +426,145 @@ async fn next_command(
     match held.pop_front() {
         Some(command) => Some(command),
         None => hotkeys.recv().await,
+    }
+}
+
+/// Prepares the recognizer again while the last result can still be re-pasted or copied:
+/// neither needs the recognizer. Other commands are dropped, as before. A re-paste or copy
+/// still queued when the recognizer is ready is kept for the main loop.
+async fn prepare_serving_last(
+    last: LastResultDoor<'_>,
+    worker: &mut RuntimeEngine,
+    hotkeys: &mut mpsc::Receiver<PipelineCommand>,
+    held: &mut std::collections::VecDeque<PipelineCommand>,
+) -> Result<(), String> {
+    let LastResultDoor {
+        app,
+        coordinator,
+        session,
+        ..
+    } = last;
+    session.serve_last_result_while_loading(coordinator.can_repaste());
+    let prepare = prepare_saved_model(app, worker);
+    tokio::pin!(prepare);
+    let mut open = true;
+    let result = loop {
+        tokio::select! {
+            biased;
+            result = &mut prepare => break result,
+            command = hotkeys.recv(), if open => match command {
+                Some(command) => serve_last(&last, command).await,
+                None => open = false,
+            },
+        }
+    };
+    session.serve_last_result_while_loading(false);
+    while let Ok(command) = hotkeys.try_recv() {
+        match command {
+            PipelineCommand::Hotkey(HotkeyEvent::Repaste, ..)
+            | PipelineCommand::CopyLastResult(_) => {
+                held.push_back(command);
+            }
+            command => reject_settings(command),
+        }
+    }
+    result
+}
+
+/// Cloud mode with an NVIDIA GPU: this PC's recognizer stands by to answer at once when the
+/// cloud is slow (recognize_cloud_first). One stopped by a cancel or a request cut short is
+/// loaded again while idle (review 2026-12-10, A3-03). Any command stops the loading (the
+/// half-started recognizer is ended) and is handled as usual; the loading is tried again at
+/// the next idle. Returns false when the recognizer cannot stand by on the GPU.
+async fn restore_standby(
+    app: &App,
+    worker: &mut RuntimeEngine,
+    hotkeys: &mut mpsc::Receiver<PipelineCommand>,
+    held: &mut std::collections::VecDeque<PipelineCommand>,
+) -> bool {
+    let loaded = {
+        let prepare = prepare_saved_model(app, worker);
+        tokio::pin!(prepare);
+        tokio::select! {
+            biased;
+            command = hotkeys.recv() => {
+                held.extend(command);
+                None
+            }
+            result = &mut prepare => Some(result.is_ok()),
+        }
+    };
+    match loaded {
+        None => {
+            let _ = worker.clear().await;
+            true
+        }
+        Some(true) if worker.device() == Some("cuda") => true,
+        Some(_) => {
+            let _ = worker.clear().await;
+            false
+        }
+    }
+}
+
+/// What a re-paste or copy of the last result needs during a preparation.
+#[derive(Clone, Copy)]
+struct LastResultDoor<'a> {
+    app: &'a App,
+    coordinator: &'a Coordinator,
+    phase: &'a Phase,
+    cancellation: &'a Arc<AtomicU64>,
+    session: &'a SessionFlags,
+}
+
+/// A re-paste or copy of the last result during a preparation; anything else is dropped.
+async fn serve_last(last: &LastResultDoor<'_>, command: PipelineCommand) {
+    let LastResultDoor {
+        app,
+        coordinator,
+        phase,
+        cancellation,
+        session,
+    } = *last;
+    let text = || {
+        coordinator
+            .last_result
+            .as_ref()
+            .map(|last| last.final_text.clone())
+            .unwrap_or_default()
+    };
+    match command {
+        PipelineCommand::Hotkey(HotkeyEvent::Repaste, target, generation, _) => {
+            if cancellation.load(Ordering::Acquire) != generation {
+                notice(app, "再貼り付けを取り消しました");
+            } else if coordinator.can_repaste() {
+                phase.delivering();
+                let _ = deliver(
+                    app,
+                    text(),
+                    target,
+                    cancellation.clone(),
+                    generation,
+                    session,
+                )
+                .await;
+                phase.follow(coordinator);
+            } else {
+                notice(app, "直前の結果はありません");
+            }
+        }
+        PipelineCommand::CopyLastResult(generation) => {
+            if cancellation.load(Ordering::Acquire) != generation {
+                notice(app, "コピーを取り消しました");
+            } else if coordinator.can_repaste() {
+                phase.delivering();
+                copy_last_result(app, text(), cancellation.clone(), generation).await;
+                phase.follow(coordinator);
+            } else {
+                notice(app, "直前の結果はありません");
+            }
+        }
+        command => reject_settings(command),
     }
 }
 
@@ -674,6 +852,9 @@ async fn serve(
     let mut held = std::collections::VecDeque::new();
     // A cancelled recognition cleared the worker: prepared again once idle.
     let mut reprepare_after_cancel = false;
+    // This PC's recognizer has run on the GPU: in the cloud mode it stands by again
+    // whenever it was stopped (restore_standby).
+    let mut gpu_standby = false;
     loop {
         tokio::select! {
             biased;
@@ -700,6 +881,8 @@ async fn serve(
                           && worker.backend_mut().english_dir.is_none()
                       {
                           notice(&app, "Parakeetで英語を使うには英語のモデルが必要です。設定の「基本」タブから導入してください");
+                          // The key reserved the start (dispatch): back to idle.
+                          phase.follow(&coordinator);
                           continue;
                       }
                       if event == HotkeyEvent::English
@@ -710,6 +893,7 @@ async fn serve(
                       {
                           // Refused before recording: after it, the speech would be lost.
                           notice(&app, "英語のモデルを準備できませんでした。日本語の録音は使えます。設定の「基本」タブで英語のモデルを入れ直すか、アプリを再起動してください");
+                          phase.follow(&coordinator);
                           continue;
                       }
                       if matches!(coordinator.session, SessionState::StartingCapture(_) | SessionState::Recording(_)) {
@@ -799,6 +983,13 @@ async fn serve(
                                 coordinator.capture_failed(id);
                                 notice(&app, "録音開始前に取り消しました");
                                 finish_metrics(&app, &mut metrics, id, Outcome::Cancelled);
+                            } else if app.screen_locked() {
+                                // Locked after the key was pressed: nothing is recorded on
+                                // the lock screen. A lock from here on finds the recording
+                                // starting and stops it (review 2026-12-10, C3-01/A3-01).
+                                coordinator.capture_failed(id);
+                                notice(&app, "画面がロックされたため、録音を始めませんでした");
+                                finish_metrics(&app, &mut metrics, id, Outcome::Cancelled);
                             } else if capture.lock().expect("capture lock").start_with(id, preferred_device(&app)).is_err() {
                                 coordinator.cancel();
                                 coordinator.engine = EngineState::Unavailable;
@@ -886,7 +1077,9 @@ async fn serve(
                             coordinator.engine = EngineState::Loading;
                             phase.follow(&coordinator);
                             publish_engine(&app, &mut coordinator, &worker, &engine_status);
-                            match prepare_saved_model(&app, &mut worker).await {
+                            let last = LastResultDoor { app: &app, coordinator: &coordinator, phase: &phase,
+                                cancellation: &cancellation, session: &session };
+                            match prepare_serving_last(last, &mut worker, &mut hotkeys, &mut held).await {
                                 Ok(()) => {
                                     coordinator.engine = EngineState::Ready;
                                     notice(&app, "認識エンジンを再準備しました");
@@ -897,7 +1090,6 @@ async fn serve(
                                     app.emit("user_notice", message);
                                 }
                             }
-                            discard_queued(&mut hotkeys);
                         }
                     }
                     PipelineCommand::ReloadEngine => {
@@ -911,7 +1103,9 @@ async fn serve(
                             coordinator.engine = EngineState::Loading;
                             phase.follow(&coordinator);
                             publish_engine(&app, &mut coordinator, &worker, &engine_status);
-                            match prepare_saved_model(&app, &mut worker).await {
+                            let last = LastResultDoor { app: &app, coordinator: &coordinator, phase: &phase,
+                                cancellation: &cancellation, session: &session };
+                            match prepare_serving_last(last, &mut worker, &mut hotkeys, &mut held).await {
                                 Ok(()) => {
                                     coordinator.engine = EngineState::Ready;
                                     notice(&app, "認識エンジンを再準備しました");
@@ -922,7 +1116,6 @@ async fn serve(
                                     app.emit("user_notice", message);
                                 }
                             }
-                            discard_queued(&mut hotkeys);
                         }
                     }
                     PipelineCommand::SaveSettings(candidate, revision, reply) => {
@@ -955,6 +1148,17 @@ async fn serve(
                     && coordinator.engine == EngineState::Unavailable
                 {
                     held.push_back(PipelineCommand::RetryEngine);
+                }
+                gpu_standby |= worker.device() == Some("cuda");
+                if gpu_standby
+                    && held.is_empty()
+                    && matches!(coordinator.session, SessionState::Idle)
+                    && coordinator.engine == EngineState::Ready
+                    && worker.handle_mut().is_none()
+                    && cloud_mode(&app)
+                {
+                    gpu_standby = restore_standby(&app, &mut worker, &mut hotkeys, &mut held).await;
+                    publish_engine(&app, &mut coordinator, &worker, &engine_status);
                 }
                 phase.tick(&coordinator);
                 loop {
@@ -1187,25 +1391,41 @@ mod tests {
     #[test]
     fn the_cloud_wins_when_in_time_and_this_pc_stands_in_otherwise() {
         use RaceStep::*;
+        let (text, empty, failed) = (
+            Some(Answer::Text),
+            Some(Answer::Empty),
+            Some(Answer::Failed),
+        );
         // Nothing back yet: wait (this PC starts by itself after LOCAL_HEDGE).
         assert_eq!(race_step(None, None, false, false), Wait);
         assert_eq!(race_step(None, None, true, true), Wait);
         // The cloud's text is used at once if this PC was not asked or has answered.
-        assert_eq!(race_step(Some(true), None, false, false), Cloud);
-        assert_eq!(race_step(Some(true), Some(true), true, false), Cloud);
-        assert_eq!(race_step(Some(true), Some(false), true, true), Cloud);
+        assert_eq!(race_step(text, None, false, false), Cloud);
+        assert_eq!(race_step(text, text, true, false), Cloud);
+        assert_eq!(race_step(text, failed, true, true), Cloud);
         // ...and this PC's running request gets a moment to end.
-        assert_eq!(race_step(Some(true), None, true, false), FinishLocal);
+        assert_eq!(race_step(text, None, true, false), FinishLocal);
         // This PC's text waits for the cloud until the grace is over.
-        assert_eq!(race_step(None, Some(true), true, false), Wait);
-        assert_eq!(race_step(None, Some(true), true, true), Local);
+        assert_eq!(race_step(None, text, true, false), Wait);
+        assert_eq!(race_step(None, text, true, true), Local);
         // A failed cloud starts this PC at once, then its text is used.
-        assert_eq!(race_step(Some(false), None, false, false), StartLocal);
-        assert_eq!(race_step(Some(false), None, true, false), Wait);
-        assert_eq!(race_step(Some(false), Some(true), true, false), Local);
+        assert_eq!(race_step(failed, None, false, false), StartLocal);
+        assert_eq!(race_step(failed, None, true, false), Wait);
+        assert_eq!(race_step(failed, text, true, false), Local);
         // This PC failed: the cloud is still waited for (until its deadline).
-        assert_eq!(race_step(None, Some(false), true, true), Wait);
-        assert_eq!(race_step(Some(false), Some(false), true, true), Failed);
+        assert_eq!(race_step(None, failed, true, true), Wait);
+        assert_eq!(race_step(failed, failed, true, true), Failed);
+        // Nothing heard in the cloud: this PC's words win, else the empty answer stands.
+        assert_eq!(race_step(empty, text, true, false), Local);
+        assert_eq!(race_step(empty, empty, true, false), Cloud);
+        assert_eq!(race_step(empty, failed, true, false), Cloud);
+        // ...this PC is not started for it, but one running gets its moment.
+        assert_eq!(race_step(empty, None, false, false), Cloud);
+        assert_eq!(race_step(empty, None, true, false), FinishLocal);
+        // Nothing heard on this PC: the cloud is waited for, even after the grace.
+        assert_eq!(race_step(None, empty, true, true), Wait);
+        assert_eq!(race_step(text, empty, true, true), Cloud);
+        assert_eq!(race_step(failed, empty, true, true), Local);
     }
 
     #[test]
@@ -1218,15 +1438,17 @@ mod tests {
 
     #[test]
     fn only_a_gap_after_the_start_counts_as_one_in_the_middle() {
+        use crate::audio::FirstFault;
         let diagnostics =
-            |kind: Option<BackendKind>, at_ms: Option<u64>| crate::recording::CaptureDiagnostics {
+            |first: Option<FirstFault>, at_ms: Option<u64>| crate::recording::CaptureDiagnostics {
                 callbacks: 0,
                 frames: 0,
                 startup_xruns: 0,
                 stream_error: None,
-                stream_error_kind: kind,
+                stream_error_kind: Some(BackendKind::Xrun),
                 fault_position: at_ms.map(|ms| (0, ms, 1)),
-                failed_at_start: false,
+                first_fault: first,
+                later_faults: 0,
                 timings: crate::audio::CaptureStopTimings {
                     began: std::time::Instant::now(),
                     stream_stop_ms: 0,
@@ -1234,38 +1456,36 @@ mod tests {
                 },
             };
         // Too many gaps at the start, before any audio: a start-up failure.
-        let start = diagnostics(Some(BackendKind::Xrun), Some(0));
+        let start = diagnostics(Some(FirstFault::StartupGaps), Some(0));
         assert!(!mid_recording_gap(CaptureStopReason::Fault, &start));
+        assert_eq!(
+            capture_fault(&start),
+            crate::diagnostics::CaptureFault::StartupGaps
+        );
         // A gap 12 s in that also lost samples: still a gap in the middle.
-        let middle = diagnostics(Some(BackendKind::Xrun), Some(12_000));
+        let middle = diagnostics(Some(FirstFault::MidGap), Some(12_000));
         assert!(mid_recording_gap(CaptureStopReason::Fault, &middle));
-        // Another kind of error is not a gap.
-        let unplugged = diagnostics(Some(BackendKind::DeviceNotAvailable), Some(12_000));
+        // Another kind of error first is not a gap, even when the last one reported
+        // was a gap after the start-up window (review 2026-12-10, C3-07).
+        let mut unplugged = diagnostics(Some(FirstFault::Other), Some(12_000));
+        unplugged.later_faults = 1;
         assert!(!mid_recording_gap(CaptureStopReason::Fault, &unplugged));
+        assert_eq!(
+            capture_fault(&unplugged),
+            crate::diagnostics::CaptureFault::Other
+        );
         // A gap stop whose audio was too short to recognize.
         assert!(mid_recording_gap(
             CaptureStopReason::Gap,
-            &diagnostics(Some(BackendKind::Xrun), Some(200))
+            &diagnostics(Some(FirstFault::MidGap), Some(200))
         ));
-        // Failures that are not gaps in the middle are told apart (N-11) by the first
-        // fatal error, as audio.rs recorded it (C2-11).
-        let mut eleventh = diagnostics(Some(BackendKind::Xrun), Some(20));
-        eleventh.startup_xruns = crate::audio::MAX_STARTUP_XRUNS;
-        eleventh.failed_at_start = true;
-        assert_eq!(
-            capture_fault(&eleventh),
-            crate::diagnostics::CaptureFault::StartupGaps
-        );
         // Ten tolerated gaps at the start, then another failure whose last reported
-        // kind is still a gap: not a start-up failure.
-        let mut later = diagnostics(Some(BackendKind::Xrun), Some(20));
+        // kind is still a gap: not a start-up failure (C2-11).
+        let mut later = diagnostics(Some(FirstFault::Other), Some(20));
         later.startup_xruns = crate::audio::MAX_STARTUP_XRUNS;
+        assert!(!mid_recording_gap(CaptureStopReason::Fault, &later));
         assert_eq!(
             capture_fault(&later),
-            crate::diagnostics::CaptureFault::Other
-        );
-        assert_eq!(
-            capture_fault(&unplugged),
             crate::diagnostics::CaptureFault::Other
         );
     }
@@ -1397,7 +1617,7 @@ mod tests {
                 (Provider::OpenAi, "luna".into()),
                 backup.then(|| (Provider::Anthropic, "haiku".into())),
                 Duration::from_millis(100),
-                &std::sync::atomic::AtomicBool::new(false),
+                &Abandon::default(),
                 &mut reports,
                 fake,
             );
@@ -1407,18 +1627,55 @@ mod tests {
         #[test]
         fn after_a_cancel_the_other_service_is_not_asked() {
             let mut reports = Vec::new();
-            let abandoned = std::sync::atomic::AtomicBool::new(true);
+            // Esc right after the chosen request left.
+            let abandoned = Abandon::default();
+            let request = {
+                let abandoned = abandoned.clone();
+                let fake = fake(300, true, 10);
+                move |provider, model| {
+                    abandoned.set();
+                    fake(provider, model)
+                }
+            };
             let draft = race_drafts(
                 (Provider::OpenAi, "luna".into()),
                 Some((Provider::Anthropic, "haiku".into())),
                 Duration::from_millis(50),
                 &abandoned,
                 &mut reports,
-                fake(300, true, 10),
+                request,
             );
             // Only the chosen service was asked, although it was slower than `after`.
             assert_eq!(draft.result.unwrap(), "lunaの文");
             assert!(reports.iter().all(|report| !report.fallback));
+        }
+
+        #[test]
+        fn a_request_waiting_to_leave_is_not_sent_after_a_cancel() {
+            // Esc moved the counter after the draft began, before the request left (C3-04).
+            let counter = Arc::new(AtomicU64::new(1));
+            let abandoned = Abandon::new(counter, 0);
+            let asked = Arc::new(AtomicU64::new(0));
+            let mut reports = Vec::new();
+            let request = {
+                let asked = asked.clone();
+                let fake = fake(10, true, 10);
+                move |provider, model| {
+                    asked.fetch_add(1, Ordering::AcqRel);
+                    fake(provider, model)
+                }
+            };
+            let draft = race_drafts(
+                (Provider::OpenAi, "luna".into()),
+                Some((Provider::Anthropic, "haiku".into())),
+                Duration::from_millis(20),
+                &abandoned,
+                &mut reports,
+                request,
+            );
+            assert_eq!(asked.load(Ordering::Acquire), 0);
+            assert!(draft.result.is_err());
+            assert!(reports.is_empty());
         }
 
         #[test]
@@ -1434,7 +1691,7 @@ mod tests {
                     &polish,
                     "元の文",
                     &crate::polish::Context::default(),
-                    &std::sync::atomic::AtomicBool::new(true),
+                    &Abandon::already(),
                     &mut reports,
                 );
                 assert!(matches!(

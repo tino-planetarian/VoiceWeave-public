@@ -6,7 +6,7 @@ import { listen } from "@tauri-apps/api/event";
 import "./App.css";
 import appIcon from "./assets/voiceweave-icon.png";
 import { DiagnosticsPanel, newerDiagnostics, type DiagnosticsSnapshot } from "./DiagnosticsPanel";
-import { mergeSettings, sameValue } from "./settingsMerge";
+import { isOlder, isRevisionConflict, mergeSettings, sameValue } from "./settingsMerge";
 import { GpuPanel, type CudaOutcome, type CudaProgress, type CudaStatus } from "./GpuPanel";
 import { ModelPanel, ModelProgress, type ModelAvailability } from "./ModelPanel";
 import { presetLabel, trialPresets } from "./shared/modelPresets";
@@ -184,6 +184,8 @@ function App() {
   /// screen and its starting point, so it is not taken for an edit on screen.
   function bringIn(latest: Settings, adjust: (value: Settings) => Settings = (value) => value): { edited: boolean; conflicts: number } {
     const { settings: current, saved: start } = editing.current;
+    // Late and older than what the screen has: nothing changes.
+    if (isOlder(latest, start)) return { edited: false, conflicts: 0 };
     const mine = current && adjust(current);
     const base = start && adjust(start);
     setSaved(latest);
@@ -220,6 +222,8 @@ function App() {
   async function saveSettings() {
     if (!settings) return;
     const previousPreset = saved?.recognition.preset;
+    // A reload still on its way is older than this save's answer.
+    ++reloads.current;
     setSettingsBusy(true);
     setSaveResult("");
     try {
@@ -262,18 +266,24 @@ function App() {
       settings: withMode(from),
       expectedRevision: from.revision,
     });
+    ++reloads.current;
     try {
       let result: Settings;
       try {
         result = await save(saved);
-      } catch {
+      } catch (error) {
         // Saved elsewhere meanwhile (the memory question, say): switch the file as it is
-        // now, once (review 2026-12-09, A2-06).
+        // now, once (review 2026-12-09, A2-06). Any other refusal is reported as it is
+        // (review 2026-12-10, C3-06).
+        if (!isRevisionConflict(error)) throw error;
         result = await save((await invoke<SettingsResponse>("get_settings")).settings);
       }
       // Through the same merge as other saves: edits on screen stay, the mode switches.
-      bringIn(result, withMode);
-      setNotice(mode === "cloud" ? "「クラウドで認識」に切り替えました" : "「PC内で認識」に切り替えました");
+      const { conflicts } = bringIn(result, withMode);
+      const switched = mode === "cloud" ? "「クラウドで認識」に切り替えました" : "「PC内で認識」に切り替えました";
+      setNotice(conflicts
+        ? `${switched}。別の操作で同じ項目（${conflicts} 件）が変わっています。編集中の画面の値を残しています（保存すると画面の値になります）`
+        : switched);
     } catch (error) {
       setNotice(`切り替えできません: ${String(error)}`);
       try {

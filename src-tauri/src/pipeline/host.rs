@@ -10,7 +10,7 @@ use crate::input::{DeliveryOutcome, Target};
 use crate::overlay::RecordingOverlay;
 use crate::settings::SettingsStore;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{AppHandle, Emitter, Manager};
 
 #[derive(Clone)]
@@ -85,8 +85,34 @@ impl App {
 
     /// Windows refused Esc (another program holds it).
     pub(crate) fn escape_refused(&self) -> bool {
-        self.hotkeys()
-            .is_some_and(|service| service.escape() == crate::hotkeys::ESCAPE_REFUSED)
+        match self {
+            App::Tauri(_) => self
+                .hotkeys()
+                .is_some_and(|service| service.escape() == crate::hotkeys::ESCAPE_REFUSED),
+            #[cfg(test)]
+            App::Fake(fake) => fake.escape_refused.load(Ordering::Acquire),
+        }
+    }
+
+    /// Esc is taken as the cancel key. A test: whenever another program does not hold it.
+    pub(crate) fn escape_held(&self) -> bool {
+        match self {
+            App::Tauri(_) => self
+                .hotkeys()
+                .is_some_and(|service| service.escape() == crate::hotkeys::ESCAPE_HELD),
+            #[cfg(test)]
+            App::Fake(fake) => !fake.escape_refused.load(Ordering::Acquire),
+        }
+    }
+
+    /// The lock screen (or another secure desktop) is shown: no recording starts. A test
+    /// keeps its own, so tests running together do not lock each other.
+    pub(crate) fn screen_locked(&self) -> bool {
+        match self {
+            App::Tauri(_) => super::SCREEN_LOCKED.load(Ordering::Acquire),
+            #[cfg(test)]
+            App::Fake(fake) => fake.locked.load(Ordering::Acquire),
+        }
     }
 
     pub(crate) fn emit<S: serde::Serialize + Clone>(&self, event: &str, payload: S) {

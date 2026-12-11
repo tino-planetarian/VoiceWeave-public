@@ -49,3 +49,15 @@ export function mergeSettings<T extends { revision: number }>(base: T, mine: T, 
   ) as T;
   return { value: { ...merged, revision: theirs.revision }, conflicts };
 }
+
+/// Settings older than those the screen already has (an answer that arrived late, after
+/// a newer save or switch): never taken in (review 2026-12-10, C3-06).
+export function isOlder(latest: { revision: number }, known: { revision: number } | null | undefined): boolean {
+  return !!known && latest.revision < known.revision;
+}
+
+/// The save was refused only because the settings were saved elsewhere meanwhile: the
+/// one error worth retrying with the file as it is now.
+export function isRevisionConflict(error: unknown): boolean {
+  return String(error).includes("別の操作で変更されました");
+}

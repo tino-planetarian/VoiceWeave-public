@@ -59,16 +59,15 @@ pub(super) fn stopped_by_itself(reason: CaptureStopReason) -> bool {
     )
 }
 
-/// A failed recording's error was a gap after the start-up window (0.1 s of audio).
+/// A failed recording's first fatal error was a gap after the start-up window (0.1 s of
+/// audio). Decided by that first error alone: an error after it, of another kind or
+/// in another place, does not change the class (review 2026-12-10, C3-07).
 pub(super) fn mid_recording_gap(
     reason: CaptureStopReason,
     diagnostics: &crate::recording::CaptureDiagnostics,
 ) -> bool {
     reason == CaptureStopReason::Gap
-        || (diagnostics.stream_error_kind == Some(BackendKind::Xrun)
-            && diagnostics
-                .fault_position
-                .is_some_and(|(_, audio_ms, _)| audio_ms >= 100))
+        || diagnostics.first_fault == Some(crate::audio::FirstFault::MidGap)
 }
 
 /// A failed recording that was not a gap in the middle: more gaps at the start than
@@ -78,7 +77,7 @@ pub(super) fn capture_fault(
 ) -> crate::diagnostics::CaptureFault {
     // Decided by the first fatal error, not by the last error's kind and the count of
     // tolerated gaps (review 2026-12-09, C2-11).
-    if diagnostics.failed_at_start {
+    if diagnostics.first_fault == Some(crate::audio::FirstFault::StartupGaps) {
         crate::diagnostics::CaptureFault::StartupGaps
     } else {
         crate::diagnostics::CaptureFault::Other
@@ -147,12 +146,23 @@ pub(super) async fn deliver(
     let outcome = tokio::task::spawn_blocking(move || {
         // Esc goes back to the window being typed into before any key is sent, not at
         // the pipeline's next tick (review 2026-12-09, C2-04).
-        if let Some(service) = hotkey_app.hotkeys() {
-            service.release_escape_now();
-        }
-        hotkey_app.deliver(&text, target, &cancellation, expected_generation)
+        let released = hotkey_app
+            .hotkeys()
+            .and_then(|service| service.release_escape_now());
+        (
+            released,
+            hotkey_app.deliver(&text, target, &cancellation, expected_generation),
+        )
     })
-    .await;
+    .await
+    .map(|(released, outcome)| {
+        // Counted, kept across restarts (review 2026-12-10, C3-02).
+        if let Some(result) = released {
+            let state = app.diagnostics().escape_released(result);
+            app.emit_to("main", "diagnostics", state);
+        }
+        outcome
+    });
     if let Some(message) = outcome
         .as_ref()
         .ok()

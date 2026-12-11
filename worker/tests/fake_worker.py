@@ -2,6 +2,7 @@
 working one for the pipeline's tests (scenario "pipeline")."""
 
 import json
+import os
 import struct
 import sys
 import time
@@ -28,13 +29,16 @@ def read_request() -> dict:
     return header
 
 
-def serve_pipeline() -> None:
+def serve_pipeline(hold: str | None) -> None:
     """A recognizer for the pipeline's tests (Rust): every recording longer than the
-    one-second readiness check reads as the same fixed words."""
+    one-second readiness check reads as the same fixed words. A preparation waits while
+    the file `hold` exists (a slow model load)."""
     while True:
         request = read_request()
         kind = request["kind"]
         if kind in ("prepare", "prepare_english"):
+            while hold and os.path.exists(hold):
+                time.sleep(0.01)
             send("ready", request["request_id"], device="cpu")
         elif kind == "transcribe":
             text = FIXED_TEXT if request["sample_count"] > 16_000 else ""
@@ -63,7 +67,7 @@ def main() -> None:
     if scenario == "eof":
         return
     if scenario == "pipeline":
-        serve_pipeline()
+        serve_pipeline(sys.argv[2] if len(sys.argv) > 2 else None)
         return
     request = read_request()
     if scenario in ("transcribe_eof", "transcribe_recover", "transcribe_measured"):

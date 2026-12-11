@@ -257,13 +257,16 @@ fn deliver_inner(
     if !copied {
         return DeliveryOutcome::ClipboardUnavailable;
     }
-    if was_cancelled(cancelled) {
-        return DeliveryOutcome::CopiedOnly(CopiedReason::Cancelled);
-    }
+    // Marked as this app's own text first, so compose mode never takes it as reference
+    // text, also when the input is cancelled right after the copy (review 2026-12-10,
+    // C3-03).
     let Some(sequence) = clipboard_win::raw::seq_num() else {
         return DeliveryOutcome::CopiedOnly(CopiedReason::ClipboardChanged);
     };
     OWN_CLIPBOARD.store(sequence.get(), Ordering::Release);
+    if was_cancelled(cancelled) {
+        return DeliveryOutcome::CopiedOnly(CopiedReason::Cancelled);
+    }
     let Some(target) = target else {
         return DeliveryOutcome::CopiedOnly(CopiedReason::NoTarget);
     };

@@ -70,6 +70,31 @@ test('a capture fault shows where in the recording it happened', () => {
   assert.match(before, /音声が届く前/);
 });
 
+test('the latest recording says when its audio stopped, and errors after the first are counted', () => {
+  assert.match(render({ revision: 20, latest: { ...latest, audio_gap: true }, last_error: null }), /途中の音切れ/);
+  assert.match(render({ revision: 21, latest: { ...latest, capture_fault: 'startup_gaps' }, last_error: null }), /開始直後に音声の欠落が続き/);
+  assert.match(render({ revision: 22, latest: { ...latest, capture_fault: 'other' }, last_error: null }), /音切れ以外の理由/);
+  assert.doesNotMatch(render({ revision: 23, latest, last_error: null }), /音切れ以外|途中の音切れ|開始直後に音声/);
+  const failure = { attempt: 1, stage: 'capture_stream', code: 'audio_stream', backend_kind: 'device_not_available',
+    fault_position: { callback: 12, audio_ms: 1250, xruns: 2, later_faults: 1 } };
+  assert.match(render({ revision: 24, latest, last_error: failure }), /その後のエラー: 1 回/);
+  const copied = component.diagnosticsText({ revision: 26, latest: { ...latest, audio_gap: true }, last_error: failure });
+  assert.match(copied, /途中の音切れ/);
+  assert.match(copied, /その後のエラー 1 回/);
+  // A record written before the count existed shows nothing for it.
+  const { later_faults: _, ...old } = failure.fault_position;
+  assert.doesNotMatch(render({ revision: 25, latest, last_error: { ...failure, fault_position: old } }), /その後のエラー/);
+});
+
+test('Esc hand-back failures are shown and copied only once one happened', () => {
+  const clean = { since: 1765000000, released: 12, not_posted: 0, timed_out: 0, unregister_failed: 0 };
+  assert.doesNotMatch(render({ revision: 40, latest, last_error: null, escape: clean }), /Escを返せなかった/);
+  assert.doesNotMatch(render({ revision: 41, latest, last_error: null }), /Escを返せなかった/);
+  const missed = { ...clean, timed_out: 1, unregister_failed: 2 };
+  assert.match(render({ revision: 42, latest, last_error: null, escape: missed }), /0\.2秒で返し終わらず 1 \/ Windowsが解除を拒否 2（返せた回数 12）/);
+  assert.match(component.diagnosticsText({ revision: 43, latest, last_error: null, escape: missed }), /Escを返せなかった回数/);
+});
+
 test('summary shows counts, fallback reasons and duration statistics only', () => {
   const summary = { attempts: 12, delivered: 11, failed: 1, fast_path: 10, fallback: 1, full_path: 0,
     fallback_reasons: [{ reason: 'no_speech', count: 1 }],

@@ -2,6 +2,7 @@
 import type { AttemptReport } from "./AttemptReport";
 import type { EmptyReport } from "./EmptyReport";
 import type { ErrorRecord } from "./ErrorRecord";
+import type { EscapeStats } from "./EscapeStats";
 import type { FailureReport } from "./FailureReport";
 import type { GapStats } from "./GapStats";
 import type { HistoryProblem } from "./HistoryProblem";
@@ -26,6 +27,10 @@ recent_errors: Array<ErrorRecord>, recent_slow: Array<SlowRecord>,
  * lost audio follows a memory shortage (compare before and after adding memory).
  */
 gaps: GapStats, 
+/**
+ * How giving Esc back before input went, kept across restarts (C3-02).
+ */
+escape: EscapeStats, 
 /**
  * Counts and duration statistics since start. No per-attempt records or text.
  */

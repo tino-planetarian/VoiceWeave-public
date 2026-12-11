@@ -210,6 +210,7 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                                     callback,
                                     audio_ms,
                                     xruns,
+                                    later_faults: diagnostics.later_faults,
                                 },
                             ),
                     );
@@ -254,6 +255,7 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                                 callback,
                                 audio_ms,
                                 xruns,
+                                later_faults: diagnostics.later_faults,
                             },
                         ),
                 );
@@ -331,10 +333,13 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                     app,
                     worker,
                     hotkeys,
-                    id,
-                    &audio.samples,
-                    &dictionary_hints,
-                    english,
+                    CloudRecording {
+                        id,
+                        samples: &audio.samples,
+                        hints: &dictionary_hints,
+                        english,
+                    },
+                    &Abandon::new(cancellation.clone(), expected_generation),
                 )
                 .await;
                 cloud_used = outcome.cloud_model.is_some();
@@ -493,12 +498,17 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                         .await;
                     let mut tail = std::mem::take(&mut result.text);
                     if let Some(job) = tail_job {
-                        while !job.is_finished() {
+                        // Esc does not wait for the local AI (review 2026-12-10, A3-04).
+                        while !job.is_finished()
+                            && cancellation.load(Ordering::Acquire) == expected_generation
+                        {
                             tokio::time::sleep(Duration::from_millis(20)).await;
                         }
-                        if let Ok(Some(answer)) = job.join() {
-                            tail = answer;
-                            punctuated += 1;
+                        if job.is_finished() {
+                            if let Ok(Some(answer)) = job.join() {
+                                tail = answer;
+                                punctuated += 1;
+                            }
                         }
                     }
                     result.text = format!("{prefix}{tail}");
@@ -636,20 +646,34 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                             let started = Instant::now();
                             let endpoint = polish_endpoint(app);
                             let text = with_terms.clone();
-                            let result = tokio::task::spawn_blocking(move || {
+                            let job = std::thread::spawn(move || {
                                 crate::polish::punctuate(
                                     &endpoint,
                                     &punctuation.model,
                                     &text,
                                     crate::polish::PUNCTUATION_TIMEOUT,
                                 )
-                            })
-                            .await
-                            .unwrap_or(Err(crate::polish::PolishError::BadResponse));
+                            });
+                            // Esc does not wait for the local AI: the cancel is taken below,
+                            // before the text becomes the last result (review 2026-12-10,
+                            // A3-04). An answer after that is thrown away.
+                            while !job.is_finished()
+                                && cancellation.load(Ordering::Acquire) == expected_generation
+                            {
+                                tokio::time::sleep(Duration::from_millis(20)).await;
+                            }
+                            let finished = job.is_finished();
+                            let result = if finished {
+                                job.join()
+                                    .unwrap_or(Err(crate::polish::PolishError::BadResponse))
+                            } else {
+                                Err(crate::polish::PolishError::Empty)
+                            };
                             if let Some(metrics) = metrics.as_mut() {
                                 metrics.report.timings.punctuation_ms =
                                     Some(diagnostics::elapsed_ms(started));
                                 metrics.report.punctuation = Some(match &result {
+                                    _ if !finished => crate::polish::PolishResult::Cancelled,
                                     Ok(_) => crate::polish::PolishResult::Drafted,
                                     Err(error) => (*error).into(),
                                 });
@@ -687,6 +711,7 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                     // Polishing mode: replace the transcript with a local draft. Any failure
                     // keeps the transcript; a cancel keeps it as the last result only.
                     let mut polish_cancelled = false;
+                    let polishing = polish.is_some() && !final_text.trim().is_empty();
                     let final_text = match polish {
                         Some(polish) if !final_text.trim().is_empty() => {
                             app.polishing();
@@ -731,18 +756,12 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                                 metrics.report.screen_chars = (!context.screen_text.is_empty())
                                     .then(|| context.screen_text.chars().count());
                             }
-                            let abandoned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                            // A cancel since the recognition: nothing more is sent
+                            // (review 2026-12-09, C2-03; 2026-12-10, C3-04).
+                            let abandoned = Abandon::new(cancellation.clone(), expected_generation);
                             let request = tokio::task::spawn_blocking({
                                 let abandoned = abandoned.clone();
-                                let cancellation = cancellation.clone();
-                                move || {
-                                    // A cancel since the recognition: nothing is sent
-                                    // (review 2026-12-09, C2-03).
-                                    if cancellation.load(Ordering::Acquire) != expected_generation {
-                                        abandoned.store(true, Ordering::Release);
-                                    }
-                                    write_draft(&polish, &original, &context, &abandoned)
-                                }
+                                move || write_draft(&polish, &original, &context, &abandoned)
                             });
                             let mut cloud_drafts = Vec::new();
                             tokio::pin!(request);
@@ -758,7 +777,7 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                                     command = hotkeys.recv() => match command {
                                         Some(PipelineCommand::Cancel) | None => {
                                             polish_cancelled = true;
-                                            abandoned.store(true, Ordering::Release);
+                                            abandoned.set();
                                             break Err(DraftError::Local(crate::polish::PolishError::Empty));
                                         }
                                         // Already stopped: the result is only copied (keep_after_lock).
@@ -850,10 +869,17 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                                         Some(punctuation) => {
                                             let text = final_text.clone();
                                             let job = spawn_punctuation(app, punctuation, text);
-                                            while !job.is_finished() {
+                                            while !job.is_finished()
+                                                && cancellation.load(Ordering::Acquire)
+                                                    == expected_generation
+                                            {
                                                 tokio::time::sleep(Duration::from_millis(20)).await;
                                             }
-                                            job.join().ok().flatten().unwrap_or(final_text)
+                                            if job.is_finished() {
+                                                job.join().ok().flatten().unwrap_or(final_text)
+                                            } else {
+                                                final_text
+                                            }
                                         }
                                         None => final_text,
                                     }
@@ -862,6 +888,22 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                         }
                         _ => final_text,
                     };
+                    // Esc after the recognition (while the local AI added punctuation): the
+                    // text never becomes the last result, as for a cancel during the
+                    // recognition. During polishing, the transcript stays the last result
+                    // as for any cancel there (review 2026-12-10, A3-04).
+                    if cancellation.load(Ordering::Acquire) != expected_generation {
+                        if polishing {
+                            polish_cancelled = true;
+                        } else {
+                            coordinator.request_cancel();
+                            overlay.hide();
+                            phase.follow(coordinator);
+                            notice(app, "認識を取り消しました");
+                            finish_metrics(app, metrics, id, Outcome::Cancelled);
+                            return true;
+                        }
+                    }
                     let action = coordinator.recognized(id, generation, response.text, final_text);
                     if polish_cancelled {
                         // Keep the transcript for re-paste/copy, but enter nothing.

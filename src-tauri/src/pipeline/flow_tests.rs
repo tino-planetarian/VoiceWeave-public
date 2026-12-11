@@ -1,7 +1,8 @@
 //! The main loop from key to text, with a fake app, microphone and recognizer: a
 //! recording is typed, one stopped by the lock screen is only copied, a cancelled one
-//! gives nothing, a lock stop for an ended recording leaves the next one alone, and Esc
-//! is given back before any text is typed.
+//! gives nothing, a lock stop for an ended recording leaves the next one alone, Esc is
+//! given back before any text is typed, and a lock right after the key never records on
+//! the lock screen. Keys and the lock go through the same doors as in the app.
 
 use super::fake::{Delivered, FakeApp};
 use super::*;
@@ -71,20 +72,25 @@ impl Harness {
             .expect("pipeline is running");
     }
 
-    /// The record key with a window to type into, as `dispatch` sends it.
+    fn app(&self) -> App {
+        App::Fake(self.fake.clone())
+    }
+
+    /// The record key with a window to type into, through the same door as the real key
+    /// (review 2026-12-10, A3-06).
     async fn press_record(&self) {
-        if self.phase() == IDLE {
-            // A new recording, as dispatch does.
-            self.pipeline.session.begin();
-        }
-        let generation = self.pipeline.cancellation.load(Ordering::Acquire);
-        self.send(PipelineCommand::Hotkey(
-            HotkeyEvent::Record,
-            Some(Target::fake()),
-            generation,
-            Instant::now(),
-        ))
-        .await;
+        self.pipeline
+            .dispatch_to(&self.app(), HotkeyEvent::Record, || Some(Target::fake()));
+    }
+
+    /// What the lock watcher does: the lock screen is shown, then the session is stopped.
+    fn lock(&self) -> bool {
+        self.fake.locked.store(true, Ordering::Release);
+        self.pipeline.keep_after_lock_for(&self.app(), false)
+    }
+
+    fn unlock(&self) {
+        self.fake.locked.store(false, Ordering::Release);
     }
 
     async fn record(&self) {
@@ -144,14 +150,10 @@ async fn a_recording_is_recognized_and_typed() {
 async fn a_recording_stopped_by_the_lock_screen_is_only_copied() {
     let harness = Harness::start().await;
     harness.record().await;
-    // What keep_after_lock does when the screen locks during a recording.
-    let session = &harness.pipeline.session;
-    session.keep_copy_only(STOP_LOCKED);
-    harness
-        .send(PipelineCommand::LockStop(session.current()))
-        .await;
+    assert!(harness.lock());
     assert_eq!(harness.delivered(1).await, vec![copied()]);
     // The next recording types again.
+    harness.unlock();
     harness.record().await;
     harness.press_record().await;
     assert_eq!(harness.delivered(2).await, vec![copied(), typed()]);
@@ -195,4 +197,180 @@ async fn a_lock_stop_for_an_ended_recording_leaves_the_next_alone() {
     harness.press_record().await;
     assert_eq!(harness.delivered(2).await, vec![typed(), typed()]);
     harness.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_typed_when_the_screen_locks_right_after_the_key() {
+    let harness = Harness::start().await;
+    harness.press_record().await;
+    // Before the pipeline has even started the microphone, the key has reserved the start:
+    // the lock watcher stops it (review 2026-12-10, C3-01/A3-01).
+    assert_ne!(harness.phase(), IDLE);
+    assert!(harness.lock());
+    harness.wait_for(IDLE).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(harness.phase(), IDLE);
+    assert!(harness
+        .fake
+        .delivered()
+        .iter()
+        .all(|delivered| !delivered.typed));
+    // Locked: the key starts nothing.
+    harness.press_record().await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(harness.phase(), IDLE);
+    harness.unlock();
+    harness.record().await;
+    harness.press_record().await;
+    harness
+        .wait_until("a typed recording", |harness| {
+            harness.fake.delivered().last() == Some(&typed())
+        })
+        .await;
+    harness.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_press_while_starting_does_not_begin_another_session() {
+    let harness = Harness::start().await;
+    let before = harness.pipeline.session.current();
+    harness.press_record().await;
+    harness.press_record().await;
+    assert_eq!(harness.pipeline.session.current(), before + 1);
+    assert_eq!(harness.delivered(1).await, vec![typed()]);
+    harness.finish().await;
+}
+
+const ESCAPE_WARNING: &str = "Escを他のアプリが使っていたため";
+
+fn warned_about_escape(harness: &Harness) -> bool {
+    harness
+        .fake
+        .notices()
+        .iter()
+        .any(|notice| notice.starts_with(ESCAPE_WARNING))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn esc_held_by_another_program_all_along_is_told_once_the_recording_ends() {
+    let harness = Harness::start().await;
+    harness.fake.escape_refused.store(true, Ordering::Release);
+    harness.record().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Not while recording: Esc may still be taken later (review 2026-12-10, A3-02).
+    assert!(!warned_about_escape(&harness));
+    harness.press_record().await;
+    assert_eq!(harness.delivered(1).await, vec![typed()]);
+    assert!(warned_about_escape(&harness));
+    harness.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn esc_taken_later_in_the_recording_needs_no_warning() {
+    let harness = Harness::start().await;
+    harness.fake.escape_refused.store(true, Ordering::Release);
+    harness.record().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The other program let Esc go; the retry got it.
+    harness.fake.escape_refused.store(false, Ordering::Release);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    harness.press_record().await;
+    assert_eq!(harness.delivered(1).await, vec![typed()]);
+    assert!(!warned_about_escape(&harness));
+    harness.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_result_is_pasted_while_the_recognizer_is_prepared_again() {
+    let harness = Harness::start().await;
+    harness.record().await;
+    harness.press_record().await;
+    assert_eq!(harness.delivered(1).await, vec![typed()]);
+    // A slow preparation, as after Esc during recognition.
+    harness.fake.hold_prepare(true);
+    harness.send(PipelineCommand::ReloadEngine).await;
+    harness.wait_for(LOADING).await;
+    // Recording still waits for the recognizer.
+    harness
+        .pipeline
+        .dispatch_to(&harness.app(), HotkeyEvent::Record, || Some(Target::fake()));
+    assert!(harness
+        .fake
+        .notices()
+        .contains(&"認識エンジンを準備中です".to_owned()));
+    // The last result is pasted at once, and the preparation goes on.
+    harness.pipeline.dispatch_to(
+        &harness.app(),
+        HotkeyEvent::Repaste,
+        || Some(Target::fake()),
+    );
+    harness
+        .wait_until("the re-paste", |harness| {
+            harness.fake.delivered().len() == 2
+        })
+        .await;
+    harness.wait_for(LOADING).await;
+    assert_eq!(harness.fake.delivered(), vec![typed(), typed()]);
+    harness.fake.hold_prepare(false);
+    harness.wait_for(IDLE).await;
+    // The refused recording key left nothing behind.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(harness.phase(), IDLE);
+    assert_eq!(harness.fake.delivered().len(), 2);
+    harness.finish().await;
+}
+
+fn recognizer(app: &App) -> RuntimeEngine {
+    let (executable, args, cwd) = app.worker_command().expect("fake worker");
+    RuntimeEngine::new(WorkerBackend {
+        executable,
+        args,
+        cwd,
+        cuda_dir: app.cuda_dir(),
+        english_dir: None,
+        english_before: None,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_standby_recognizer_off_the_gpu_is_not_kept() {
+    let fake = Arc::new(FakeApp::new());
+    let app = App::Fake(fake.clone());
+    let mut worker = recognizer(&app);
+    let (_sender, mut hotkeys) = mpsc::channel(4);
+    let mut held = std::collections::VecDeque::new();
+    // The fake recognizer runs on the CPU: it is not left loaded, and not tried again.
+    assert!(!restore_standby(&app, &mut worker, &mut hotkeys, &mut held).await);
+    assert!(worker.handle_mut().is_none());
+    assert!(held.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_during_the_standby_loading_stops_it_and_is_handled() {
+    let fake = Arc::new(FakeApp::new());
+    let app = App::Fake(fake.clone());
+    let mut worker = recognizer(&app);
+    let (sender, mut hotkeys) = mpsc::channel(4);
+    let mut held = std::collections::VecDeque::new();
+    fake.hold_prepare(true);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let _ = sender
+            .send(PipelineCommand::Hotkey(
+                HotkeyEvent::Record,
+                None,
+                0,
+                Instant::now(),
+            ))
+            .await;
+    });
+    let started = Instant::now();
+    // Stopped, to be tried again at the next idle; the key waits for the main loop.
+    assert!(restore_standby(&app, &mut worker, &mut hotkeys, &mut held).await);
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(worker.handle_mut().is_none());
+    assert!(matches!(
+        held.front(),
+        Some(PipelineCommand::Hotkey(HotkeyEvent::Record, ..))
+    ));
 }

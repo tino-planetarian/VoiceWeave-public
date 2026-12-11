@@ -124,6 +124,14 @@ pub(super) const LOCAL_FINISH: Duration = Duration::from_millis(1_500);
 /// usual cloud answer takes.
 pub(super) const LOCAL_HEDGE: Duration = Duration::from_secs(3);
 
+/// The recording the cloud mode recognizes.
+pub(super) struct CloudRecording<'a> {
+    pub(super) id: uuid::Uuid,
+    pub(super) samples: &'a [f32],
+    pub(super) hints: &'a [String],
+    pub(super) english: bool,
+}
+
 /// What the cloud mode's recognition gave.
 pub(super) struct CloudOutcome {
     pub(super) transcription: Transcription,
@@ -136,9 +144,29 @@ pub(super) struct CloudOutcome {
     pub(super) traces: Vec<crate::cloud::CloudTrace>,
 }
 
-/// Which result the cloud mode takes, from what has come back so far. `cloud`/`local`:
-/// None while waiting, Some(true) for a text, Some(false) for a failure. Groq's large-v3
-/// makes fewer errors than the PC's model, so its text wins whenever it is in time.
+/// What one side of the cloud mode's recognition gave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Answer {
+    Text,
+    /// A valid answer with no words (silence, or nothing caught).
+    Empty,
+    Failed,
+}
+
+impl Answer {
+    fn of(text: Option<&str>) -> Self {
+        match text {
+            Some(text) if !text.trim().is_empty() => Self::Text,
+            Some(_) => Self::Empty,
+            None => Self::Failed,
+        }
+    }
+}
+
+/// Which result the cloud mode takes, from what has come back so far (None while
+/// waiting). Groq's large-v3 makes fewer errors than the PC's model, so its text wins
+/// whenever it is in time. An empty answer does not win over words from the other side
+/// (review 2026-12-10, C3-05): the side with words is used.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum RaceStep {
     Cloud,
@@ -153,19 +181,27 @@ pub(super) enum RaceStep {
 }
 
 pub(super) fn race_step(
-    cloud: Option<bool>,
-    local: Option<bool>,
+    cloud: Option<Answer>,
+    local: Option<Answer>,
     local_started: bool,
     grace_over: bool,
 ) -> RaceStep {
+    use Answer::*;
     match (cloud, local) {
-        (Some(true), Some(_)) => RaceStep::Cloud,
-        (Some(true), None) if !local_started => RaceStep::Cloud,
-        (Some(true), None) => RaceStep::FinishLocal,
-        (Some(false), Some(true)) => RaceStep::Local,
-        (Some(false), Some(false)) => RaceStep::Failed,
-        (Some(false), None) if !local_started => RaceStep::StartLocal,
-        (None, Some(true)) if grace_over => RaceStep::Local,
+        (Some(Text), Some(_)) => RaceStep::Cloud,
+        (Some(Text), None) if !local_started => RaceStep::Cloud,
+        (Some(Text), None) => RaceStep::FinishLocal,
+        // Nothing heard in the cloud: this PC's words if it caught any. This PC is not
+        // started for it; a request already running gets its moment to end.
+        (Some(Empty), Some(Text)) => RaceStep::Local,
+        (Some(Empty), Some(_)) => RaceStep::Cloud,
+        (Some(Empty), None) if !local_started => RaceStep::Cloud,
+        (Some(Empty), None) => RaceStep::FinishLocal,
+        (Some(Failed), Some(Text | Empty)) => RaceStep::Local,
+        (Some(Failed), Some(Failed)) => RaceStep::Failed,
+        (Some(Failed), None) if !local_started => RaceStep::StartLocal,
+        // This PC's words after the grace; nothing heard here waits for the cloud.
+        (None, Some(Text)) if grace_over => RaceStep::Local,
         _ => RaceStep::Wait,
     }
 }
@@ -180,11 +216,15 @@ pub(super) async fn recognize_cloud_first(
     app: &App,
     worker: &mut RuntimeEngine,
     hotkeys: &mut mpsc::Receiver<PipelineCommand>,
-    id: uuid::Uuid,
-    samples: &[f32],
-    hints: &[String],
-    english: bool,
+    recording: CloudRecording<'_>,
+    abandoned: &super::compose::Abandon,
 ) -> CloudOutcome {
+    let CloudRecording {
+        id,
+        samples,
+        hints,
+        english,
+    } = recording;
     use crate::cloud::CloudError;
     use std::sync::atomic::AtomicBool;
     // The hints (dictionary words, registered words seen on screen) leave the PC with the
@@ -215,13 +255,18 @@ pub(super) async fn recognize_cloud_first(
         Disconnected,
     }
     let (end, local_running) = {
+        // None: not sent, Esc came before the voice left (review 2026-12-10, C3-04).
+        // The cancel itself arrives as a command below.
         let request = {
             let samples = samples.to_vec();
             let traces = traces.clone();
+            let abandoned = abandoned.clone();
             tokio::task::spawn_blocking(move || {
-                crate::cloud::transcribe(&samples, &cloud_hints, english, &traces)
+                (!abandoned.is_set())
+                    .then(|| crate::cloud::transcribe(&samples, &cloud_hints, english, &traces))
             })
         };
+        let mut skipped = false;
         tokio::pin!(request);
         let local = async {
             if !ready_now {
@@ -242,8 +287,12 @@ pub(super) async fn recognize_cloud_first(
         let end = loop {
             let now = tokio::time::Instant::now();
             let step = race_step(
-                cloud.as_ref().map(Result::is_ok),
-                mine.as_ref().map(Result::is_ok),
+                cloud
+                    .as_ref()
+                    .map(|answer| Answer::of(answer.as_ref().ok().map(|(text, _)| text.as_str()))),
+                mine.as_ref().map(|result| {
+                    Answer::of(result.as_ref().ok().map(|result| result.text.as_str()))
+                }),
                 local_started.load(Ordering::Acquire),
                 now >= grace,
             );
@@ -261,9 +310,11 @@ pub(super) async fn recognize_cloud_first(
             }
             tokio::select! {
                 biased;
-                answer = &mut request, if cloud.is_none() => {
-                    cloud = Some(answer.unwrap_or(Err(CloudError::BadResponse)));
-                }
+                answer = &mut request, if cloud.is_none() && !skipped => match answer {
+                    Ok(None) => skipped = true,
+                    Ok(Some(answer)) => cloud = Some(answer),
+                    Err(_) => cloud = Some(Err(CloudError::BadResponse)),
+                },
                 result = &mut local, if mine.is_none() => mine = Some(result),
                 _ = tokio::time::sleep_until(deadline), if cloud.is_none() => {
                     cloud = Some(Err(CloudError::Timeout));
@@ -285,7 +336,16 @@ pub(super) async fn recognize_cloud_first(
         };
         let local_running = local_started.load(Ordering::Acquire) && mine.is_none();
         let end = end.unwrap_or_else(|| match (cloud, mine) {
+            // Nothing heard in the cloud, words here (C3-05).
+            (Some(Ok((text, _))), Some(Ok(result)))
+                if text.trim().is_empty() && !result.text.trim().is_empty() =>
+            {
+                End::Local(result, CloudError::Empty)
+            }
             (Some(Ok((text, model))), _) => End::Cloud(text, model),
+            // The cloud had not answered when this PC's words were taken after the grace:
+            // late, not timed out (C3-08).
+            (None, Some(Ok(result))) => End::Local(result, CloudError::Late),
             (cloud, Some(Ok(result))) => End::Local(
                 result,
                 cloud.and_then(Result::err).unwrap_or(CloudError::Timeout),

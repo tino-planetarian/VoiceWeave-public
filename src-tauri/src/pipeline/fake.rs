@@ -8,7 +8,7 @@ use crate::input::{CopiedReason, DeliveryOutcome, Target};
 use crate::models::ModelSelection;
 use crate::settings::SettingsStore;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 /// One request to type or copy: the text, and whether a window to type into was given.
@@ -23,10 +23,15 @@ pub(crate) struct FakeApp {
     pub(crate) diagnostics: DiagnosticsStore,
     pub(crate) candidates: CandidateStore,
     pub(crate) screen_words: ScreenWordStore,
-    /// The recognizer: `worker/tests/fake_worker.py pipeline`.
+    /// The recognizer: `worker/tests/fake_worker.py pipeline <hold>`; a preparation waits
+    /// while the file `hold_prepare` exists.
     pub(crate) worker: (PathBuf, Vec<String>, PathBuf),
     /// A model folder with the files a model needs, holding nothing real.
     pub(crate) model: ModelSelection,
+    /// The lock screen is shown (what `set_screen_locked` tells the real app).
+    pub(crate) locked: AtomicBool,
+    /// Another program holds Esc.
+    pub(crate) escape_refused: AtomicBool,
     events: Mutex<Vec<(String, serde_json::Value)>>,
     delivered: Mutex<Vec<Delivered>>,
     folder: PathBuf,
@@ -59,13 +64,19 @@ impl FakeApp {
             screen_words: ScreenWordStore::default(),
             worker: (
                 python,
-                vec!["tests/fake_worker.py".into(), "pipeline".into()],
+                vec![
+                    "tests/fake_worker.py".into(),
+                    "pipeline".into(),
+                    folder.join("hold_prepare").to_string_lossy().into_owned(),
+                ],
                 root.join("worker"),
             ),
             model: ModelSelection {
                 preset: "external".into(),
                 directory: model,
             },
+            locked: AtomicBool::new(false),
+            escape_refused: AtomicBool::new(false),
             events: Mutex::new(Vec::new()),
             delivered: Mutex::new(Vec::new()),
             folder,
@@ -104,6 +115,16 @@ impl FakeApp {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The recognizer's preparation waits (a slow model load) until `hold(false)`.
+    pub(crate) fn hold_prepare(&self, hold: bool) {
+        let file = self.folder.join("hold_prepare");
+        if hold {
+            std::fs::write(file, b"").expect("hold file");
+        } else {
+            let _ = std::fs::remove_file(file);
+        }
     }
 
     pub(crate) fn delivered(&self) -> Vec<Delivered> {

@@ -47,3 +47,15 @@ test('no edits on screen take the file as it is; equal changes are no conflict',
   const both = { ...base, punctuation: { mode: 'rule' } };
   assert.deepEqual(merge.mergeSettings(base, both, { ...both, revision: 8 }).conflicts, []);
 });
+
+test('an answer older than the settings on screen is not taken in (C3-06)', () => {
+  assert.equal(merge.isOlder({ revision: 4 }, { revision: 5 }), true);
+  assert.equal(merge.isOlder({ revision: 5 }, { revision: 5 }), false);
+  assert.equal(merge.isOlder({ revision: 6 }, { revision: 5 }), false);
+  assert.equal(merge.isOlder({ revision: 1 }, null), false);
+});
+
+test('only a save refused for a change elsewhere is retried (C3-06)', () => {
+  assert.equal(merge.isRevisionConflict('設定が別の操作で変更されました。再読み込みしてください'), true);
+  assert.equal(merge.isRevisionConflict(new Error('処理中です。音声入力が終わってから設定を保存してください')), false);
+});

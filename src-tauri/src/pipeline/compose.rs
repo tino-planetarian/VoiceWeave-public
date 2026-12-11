@@ -2,6 +2,44 @@
 
 use super::*;
 
+/// Whether the user cancelled this recording. Set by the main loop on Esc, and also read
+/// straight from the cancellation counter right before each request leaves: a request
+/// that has not started is never sent after a cancel, even one waiting for its thread
+/// (review 2026-12-10, C3-04). A request already sent cannot be taken back.
+#[derive(Clone, Default)]
+pub(super) struct Abandon {
+    flag: Arc<std::sync::atomic::AtomicBool>,
+    cancellation: Option<(Arc<AtomicU64>, u64)>,
+}
+
+impl Abandon {
+    pub(super) fn new(cancellation: Arc<AtomicU64>, generation: u64) -> Self {
+        Self {
+            flag: Arc::default(),
+            cancellation: Some((cancellation, generation)),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn already() -> Self {
+        let abandon = Self::default();
+        abandon.set();
+        abandon
+    }
+
+    pub(super) fn set(&self) {
+        self.flag.store(true, Ordering::Release);
+    }
+
+    pub(super) fn is_set(&self) -> bool {
+        self.flag.load(Ordering::Acquire)
+            || self
+                .cancellation
+                .as_ref()
+                .is_some_and(|(counter, generation)| counter.load(Ordering::Acquire) != *generation)
+    }
+}
+
 /// Why no draft came back, from the local model or a cloud service.
 #[derive(Clone, Copy)]
 pub(super) enum DraftError {
@@ -25,7 +63,7 @@ impl DraftError {
             Self::Local(error) => error.into(),
             Self::Cloud(error) => match error {
                 C::Unreachable => P::Unreachable,
-                C::Timeout => P::Timeout,
+                C::Timeout | C::Late => P::Timeout,
                 C::BadResponse => P::BadResponse,
                 C::Empty => P::Empty,
                 C::NoKey | C::Unauthorized | C::Limited | C::Rejected => P::Rejected,
@@ -152,7 +190,7 @@ pub(super) fn write_draft(
     polish: &crate::settings::PolishSettings,
     original: &str,
     context: &crate::polish::Context,
-    abandoned: &std::sync::atomic::AtomicBool,
+    abandoned: &Abandon,
 ) -> (
     Result<String, DraftError>,
     Vec<crate::diagnostics::CloudDraft>,
@@ -179,7 +217,7 @@ pub(super) fn first_draft(
     system: &'static str,
     user: &str,
     after: Duration,
-    abandoned: &std::sync::atomic::AtomicBool,
+    abandoned: &Abandon,
     reports: &mut Vec<crate::diagnostics::CloudDraft>,
 ) -> crate::cloud::Timed {
     let user = user.to_owned();
@@ -198,17 +236,20 @@ pub(super) fn race_drafts(
     chosen: (crate::cloud::Provider, String),
     backup: Option<(crate::cloud::Provider, String)>,
     after: Duration,
-    abandoned: &std::sync::atomic::AtomicBool,
+    abandoned: &Abandon,
     reports: &mut Vec<crate::diagnostics::CloudDraft>,
     request: impl Fn(crate::cloud::Provider, String) -> crate::cloud::Timed + Send + Sync + 'static,
 ) -> crate::cloud::Timed {
     let request = std::sync::Arc::new(request);
-    let (sender, receiver) = std::sync::mpsc::channel::<(bool, crate::cloud::Timed)>();
+    // None: not sent, the user cancelled before it left (C3-04).
+    let (sender, receiver) = std::sync::mpsc::channel::<(bool, Option<crate::cloud::Timed>)>();
     let ask = |(provider, model): (crate::cloud::Provider, String), fallback: bool| {
         let sender = sender.clone();
         let request = request.clone();
+        let abandoned = abandoned.clone();
         std::thread::spawn(move || {
-            let _ = sender.send((fallback, request(provider, model)));
+            let draft = (!abandoned.is_set()).then(|| request(provider, model));
+            let _ = sender.send((fallback, draft));
         });
     };
     let (chosen_provider, chosen_model) = (chosen.0, chosen.1.clone());
@@ -216,14 +257,14 @@ pub(super) fn race_drafts(
     let mut answers: Vec<(bool, crate::cloud::Timed)> = Vec::new();
     let mut waiting = 1;
     match receiver.recv_timeout(after) {
-        Ok(answer) => {
+        Ok((fallback, draft)) => {
             waiting -= 1;
-            answers.push(answer);
+            answers.extend(draft.map(|draft| (fallback, draft)));
         }
         Err(_) => {
             // After a cancel nobody wants the draft: do not send the text to a second
             // service (it would cost money and the result is thrown away).
-            if let Some(backup) = backup.filter(|_| !abandoned.load(Ordering::Acquire)) {
+            if let Some(backup) = backup.filter(|_| !abandoned.is_set()) {
                 ask(backup, true);
                 waiting += 1;
             }
@@ -233,9 +274,9 @@ pub(super) fn race_drafts(
     // Wait until one answer succeeds or every asked service has answered.
     while waiting > 0 && !answers.iter().any(|(_, draft)| draft.result.is_ok()) {
         match receiver.recv() {
-            Ok(answer) => {
+            Ok((fallback, draft)) => {
                 waiting -= 1;
-                answers.push(answer);
+                answers.extend(draft.map(|draft| (fallback, draft)));
             }
             Err(_) => break,
         }
@@ -264,11 +305,11 @@ pub(super) fn draft_text(
     polish: &crate::settings::PolishSettings,
     original: &str,
     context: &crate::polish::Context,
-    abandoned: &std::sync::atomic::AtomicBool,
+    abandoned: &Abandon,
     reports: &mut Vec<crate::diagnostics::CloudDraft>,
 ) -> Result<String, DraftError> {
     use crate::cloud::Provider;
-    if abandoned.load(Ordering::Acquire) {
+    if abandoned.is_set() {
         // Cancelled before anything was sent.
         return Err(DraftError::Local(crate::polish::PolishError::Empty));
     }
@@ -310,13 +351,22 @@ pub(super) fn draft_text(
                 .map(|provider| {
                     let (provider, model) = cloud(provider);
                     let user = user.clone();
+                    let abandoned = abandoned.clone();
                     std::thread::spawn(move || {
-                        crate::cloud::timed(provider, &model, system, &user, CLOUD_TIMEOUT)
+                        // Right before it leaves (C3-04).
+                        (!abandoned.is_set()).then(|| {
+                            crate::cloud::timed(provider, &model, system, &user, CLOUD_TIMEOUT)
+                        })
                     })
                 })
                 .collect();
-            let drafts: Vec<crate::cloud::Timed> =
-                jobs.into_iter().filter_map(|job| job.join().ok()).collect();
+            let drafts: Vec<crate::cloud::Timed> = jobs
+                .into_iter()
+                .filter_map(|job| job.join().ok().flatten())
+                .collect();
+            if drafts.is_empty() && abandoned.is_set() {
+                return Err(DraftError::Local(crate::polish::PolishError::Empty));
+            }
             reports.extend(drafts.iter().map(crate::cloud::Timed::report));
             if let Some(error) = drafts
                 .iter()

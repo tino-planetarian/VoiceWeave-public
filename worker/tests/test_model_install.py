@@ -93,3 +93,22 @@ def test_required_files_and_licenses_match_the_shared_model_list():
         name: set(files) for name, files in model_install.REQUIRED_FILES.items()
     }
     assert {name: info["license"] for name, info in downloadable.items()} == model_install.LICENSES
+
+
+def test_each_shared_preset_names_an_engine_the_worker_runs_on_its_files(tmp_path):
+    # A misspelt engine in the shared list would reach the worker unchecked (review
+    # 2026-12-10, A3-07): each must be one the worker knows, and a folder holding the
+    # preset's files must be enough for that engine.
+    from voiceweave_worker import sherpa_engine
+
+    shared = Path(__file__).resolve().parents[2] / "src" / "shared" / "model_presets.json"
+    presets = json.loads(shared.read_text(encoding="utf-8"))["presets"]
+    for name, info in presets.items():
+        engine = info["engine"]
+        assert engine == "whisper" or engine in sherpa_engine.ENGINES, (name, engine)
+        if engine in sherpa_engine.ENGINES:
+            folder = tmp_path / name
+            folder.mkdir()
+            for file in info["files"]:
+                (folder / file).write_bytes(b"x")
+            assert sherpa_engine.files_present(engine, folder), name

@@ -3,7 +3,7 @@ use audioadapter_buffers::owned::InterleavedOwned;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream};
 use rubato::{Fft, FixedSync, Resampler};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -87,11 +87,15 @@ struct Shared {
     /// usize::MAX until then. Positions only, never audio.
     fault_callback: AtomicUsize,
     fault_frames: AtomicUsize,
-    /// The first fatal error was one gap too many at the start (decided where it
-    /// happens, not from the last error's kind; review 2026-12-09, C2-11).
-    first_fault_at_start: AtomicBool,
+    /// What the first fatal error was (FAULT_*), decided where it happens together
+    /// with its position, not from the last error's kind (C2-11, review 2026-12-10 C3-07).
+    first_fault: AtomicU8,
+    /// Fatal errors after the first, counted apart so they never change its class.
+    later_faults: AtomicUsize,
     last_error: Mutex<Option<String>>,
     last_error_kind: Mutex<Option<BackendKind>>,
+    /// The kind of the first fatal error, which the diagnostics report.
+    fault_kind: Mutex<Option<BackendKind>>,
     overflow: AtomicBool,
     max_duration_reached: AtomicBool,
     /// A mono copy for recognition while speaking, emptied by the reader about once a
@@ -310,6 +314,15 @@ fn consume<T: CaptureSample>(data: &[T], shared: &Shared, carry: &mut Vec<f32>) 
 /// The recording failed only because of gaps (Xruns) after the start: the captured audio
 /// is whole apart from them and can be recognized for a clipboard-only result. Any other
 /// failure, or lost samples (overflow), keeps the recording failed.
+fn first_fault(shared: &Shared) -> Option<FirstFault> {
+    match shared.first_fault.load(Ordering::Acquire) {
+        FAULT_STARTUP_GAPS => Some(FirstFault::StartupGaps),
+        FAULT_MID_GAP => Some(FirstFault::MidGap),
+        FAULT_OTHER => Some(FirstFault::Other),
+        _ => None,
+    }
+}
+
 fn gap_only(shared: &Shared) -> bool {
     shared.failed.load(Ordering::Acquire)
         && shared.mid_xrun.load(Ordering::Acquire)
@@ -319,6 +332,22 @@ fn gap_only(shared: &Shared) -> bool {
 
 /// Gaps tolerated at the start; more mean the device is not delivering audio at all.
 pub const MAX_STARTUP_XRUNS: usize = 10;
+
+const FAULT_NONE: u8 = 0;
+const FAULT_STARTUP_GAPS: u8 = 1;
+const FAULT_MID_GAP: u8 = 2;
+const FAULT_OTHER: u8 = 3;
+
+/// What the first fatal stream error of a recording was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FirstFault {
+    /// One gap too many at the start, before anyone speaks.
+    StartupGaps,
+    /// A gap after the start-up window, in the middle of speech.
+    MidGap,
+    /// Any other stream error (the device lost, and so on).
+    Other,
+}
 
 fn mark_stream_error(shared: &Shared, kind: cpal::ErrorKind) {
     if kind == cpal::ErrorKind::Xrun {
@@ -348,9 +377,17 @@ fn mark_stream_error(shared: &Shared, kind: cpal::ErrorKind) {
                 shared.frame_count.load(Ordering::Acquire),
                 Ordering::Release,
             );
-            shared
-                .first_fault_at_start
-                .store(kind == cpal::ErrorKind::Xrun && starting, Ordering::Release);
+            let first = match (kind == cpal::ErrorKind::Xrun, starting) {
+                (true, true) => FAULT_STARTUP_GAPS,
+                (true, false) => FAULT_MID_GAP,
+                (false, _) => FAULT_OTHER,
+            };
+            shared.first_fault.store(first, Ordering::Release);
+            if let Ok(mut slot) = shared.fault_kind.lock() {
+                *slot = Some(backend_kind(kind));
+            }
+        } else {
+            shared.later_faults.fetch_add(1, Ordering::AcqRel);
         }
         if kind == cpal::ErrorKind::Xrun && !starting {
             shared.mid_xrun.store(true, Ordering::Release);
@@ -534,9 +571,11 @@ impl AudioCapture {
             xruns: AtomicUsize::new(0),
             fault_callback: AtomicUsize::new(usize::MAX),
             fault_frames: AtomicUsize::new(usize::MAX),
-            first_fault_at_start: AtomicBool::new(false),
+            first_fault: AtomicU8::new(FAULT_NONE),
+            later_faults: AtomicUsize::new(0),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
+            fault_kind: Mutex::new(None),
             overflow: AtomicBool::new(false),
             max_duration_reached: AtomicBool::new(false),
             tap: Mutex::new(Vec::new()),
@@ -625,17 +664,24 @@ impl AudioCapture {
         ))
     }
 
-    /// Whether the first fatal error was one gap too many at the start of the recording.
-    pub fn failed_at_start(&self) -> bool {
-        self.shared.first_fault_at_start.load(Ordering::Acquire)
+    /// What the first fatal error was, and how many fatal errors followed it.
+    pub fn first_fault(&self) -> (Option<FirstFault>, usize) {
+        (
+            first_fault(&self.shared),
+            self.shared.later_faults.load(Ordering::Acquire),
+        )
     }
 
+    /// The kind of the first fatal error, or of the last tolerated one when none was fatal.
     pub fn capture_error_kind(&self) -> Option<BackendKind> {
-        self.shared
-            .last_error_kind
-            .lock()
-            .ok()
-            .and_then(|kind| *kind)
+        let first = self.shared.fault_kind.lock().ok().and_then(|kind| *kind);
+        first.or_else(|| {
+            self.shared
+                .last_error_kind
+                .lock()
+                .ok()
+                .and_then(|kind| *kind)
+        })
     }
 
     pub fn stop(self) -> Result<CapturedAudio, AudioError> {
@@ -778,9 +824,11 @@ mod tests {
             xruns: AtomicUsize::new(0),
             fault_callback: AtomicUsize::new(usize::MAX),
             fault_frames: AtomicUsize::new(usize::MAX),
-            first_fault_at_start: AtomicBool::new(false),
+            first_fault: AtomicU8::new(FAULT_NONE),
+            later_faults: AtomicUsize::new(0),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
+            fault_kind: Mutex::new(None),
             overflow: AtomicBool::new(false),
             max_duration_reached: AtomicBool::new(false),
             tap: Mutex::new(Vec::new()),
@@ -825,9 +873,11 @@ mod tests {
             xruns: AtomicUsize::new(0),
             fault_callback: AtomicUsize::new(usize::MAX),
             fault_frames: AtomicUsize::new(usize::MAX),
-            first_fault_at_start: AtomicBool::new(false),
+            first_fault: AtomicU8::new(FAULT_NONE),
+            later_faults: AtomicUsize::new(0),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
+            fault_kind: Mutex::new(None),
             overflow: AtomicBool::new(false),
             max_duration_reached: AtomicBool::new(false),
             tap: Mutex::new(Vec::new()),
@@ -869,9 +919,11 @@ mod tests {
             xruns: AtomicUsize::new(0),
             fault_callback: AtomicUsize::new(usize::MAX),
             fault_frames: AtomicUsize::new(usize::MAX),
-            first_fault_at_start: AtomicBool::new(false),
+            first_fault: AtomicU8::new(FAULT_NONE),
+            later_faults: AtomicUsize::new(0),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
+            fault_kind: Mutex::new(None),
             overflow: AtomicBool::new(false),
             max_duration_reached: AtomicBool::new(false),
             tap: Mutex::new(Vec::new()),
@@ -902,9 +954,11 @@ mod tests {
             xruns: AtomicUsize::new(0),
             fault_callback: AtomicUsize::new(usize::MAX),
             fault_frames: AtomicUsize::new(usize::MAX),
-            first_fault_at_start: AtomicBool::new(false),
+            first_fault: AtomicU8::new(FAULT_NONE),
+            later_faults: AtomicUsize::new(0),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
+            fault_kind: Mutex::new(None),
             overflow: AtomicBool::new(false),
             max_duration_reached: AtomicBool::new(false),
             tap: Mutex::new(Vec::new()),
@@ -930,7 +984,8 @@ mod tests {
             shared.startup_xruns.load(Ordering::Acquire),
             MAX_STARTUP_XRUNS
         );
-        assert!(shared.first_fault_at_start.load(Ordering::Acquire));
+        assert_eq!(first_fault(&shared), Some(FirstFault::StartupGaps));
+        assert_eq!(shared.later_faults.load(Ordering::Acquire), 0);
     }
 
     #[test]
@@ -950,9 +1005,11 @@ mod tests {
             xruns: AtomicUsize::new(0),
             fault_callback: AtomicUsize::new(usize::MAX),
             fault_frames: AtomicUsize::new(usize::MAX),
-            first_fault_at_start: AtomicBool::new(false),
+            first_fault: AtomicU8::new(FAULT_NONE),
+            later_faults: AtomicUsize::new(0),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
+            fault_kind: Mutex::new(None),
             overflow: AtomicBool::new(false),
             max_duration_reached: AtomicBool::new(false),
             tap: Mutex::new(Vec::new()),
@@ -976,6 +1033,56 @@ mod tests {
             _ => panic!("f32 samples expected"),
         }
         assert!(gap_only(&shared));
+        assert_eq!(first_fault(&shared), Some(FirstFault::MidGap));
+        assert_eq!(shared.later_faults.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn the_first_fatal_error_decides_the_kind_whatever_comes_after() {
+        let fresh = || Shared {
+            samples: Mutex::new(RawSamples::F32(Vec::with_capacity(8))),
+            max_frames: 8,
+            channels: 1,
+            level_bits: AtomicU32::new(0),
+            callback_count: AtomicUsize::new(0),
+            priority_boosted: AtomicBool::new(false),
+            frame_count: AtomicUsize::new(0),
+            failed: AtomicBool::new(false),
+            mid_xrun: AtomicBool::new(false),
+            hard_fault: AtomicBool::new(false),
+            startup_xruns: AtomicUsize::new(0),
+            xruns: AtomicUsize::new(0),
+            fault_callback: AtomicUsize::new(usize::MAX),
+            fault_frames: AtomicUsize::new(usize::MAX),
+            first_fault: AtomicU8::new(FAULT_NONE),
+            later_faults: AtomicUsize::new(0),
+            last_error: Mutex::new(None),
+            last_error_kind: Mutex::new(None),
+            fault_kind: Mutex::new(None),
+            overflow: AtomicBool::new(false),
+            max_duration_reached: AtomicBool::new(false),
+            tap: Mutex::new(Vec::new()),
+            tap_limit: 1_000,
+            tap_overflow: AtomicBool::new(false),
+            startup_frames: 0,
+        };
+        // The device lost first, then a gap: not a gap in the middle (review C3-07).
+        let lost_first = fresh();
+        consume(&[0.1_f32, 0.2], &lost_first, &mut Vec::new());
+        mark_stream_error(&lost_first, cpal::ErrorKind::DeviceNotAvailable);
+        mark_stream_error(&lost_first, cpal::ErrorKind::Xrun);
+        assert_eq!(first_fault(&lost_first), Some(FirstFault::Other));
+        assert_eq!(lost_first.later_faults.load(Ordering::Acquire), 1);
+        assert!(!gap_only(&lost_first));
+        // The other order: the gap came first and stays the kind, the loss is counted.
+        let gap_first = fresh();
+        consume(&[0.1_f32, 0.2], &gap_first, &mut Vec::new());
+        mark_stream_error(&gap_first, cpal::ErrorKind::Xrun);
+        mark_stream_error(&gap_first, cpal::ErrorKind::DeviceNotAvailable);
+        assert_eq!(first_fault(&gap_first), Some(FirstFault::MidGap));
+        assert_eq!(gap_first.later_faults.load(Ordering::Acquire), 1);
+        // The audio is not whole, so it is still not rescued as a gap.
+        assert!(!gap_only(&gap_first));
     }
 
     #[test]
@@ -995,9 +1102,11 @@ mod tests {
             xruns: AtomicUsize::new(0),
             fault_callback: AtomicUsize::new(usize::MAX),
             fault_frames: AtomicUsize::new(usize::MAX),
-            first_fault_at_start: AtomicBool::new(false),
+            first_fault: AtomicU8::new(FAULT_NONE),
+            later_faults: AtomicUsize::new(0),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
+            fault_kind: Mutex::new(None),
             overflow: AtomicBool::new(false),
             max_duration_reached: AtomicBool::new(false),
             tap: Mutex::new(Vec::new()),
@@ -1034,9 +1143,11 @@ mod tests {
             xruns: AtomicUsize::new(0),
             fault_callback: AtomicUsize::new(usize::MAX),
             fault_frames: AtomicUsize::new(usize::MAX),
-            first_fault_at_start: AtomicBool::new(false),
+            first_fault: AtomicU8::new(FAULT_NONE),
+            later_faults: AtomicUsize::new(0),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
+            fault_kind: Mutex::new(None),
             overflow: AtomicBool::new(false),
             max_duration_reached: AtomicBool::new(false),
             tap: Mutex::new(Vec::new()),
@@ -1085,9 +1196,11 @@ mod tests {
             xruns: AtomicUsize::new(0),
             fault_callback: AtomicUsize::new(usize::MAX),
             fault_frames: AtomicUsize::new(usize::MAX),
-            first_fault_at_start: AtomicBool::new(false),
+            first_fault: AtomicU8::new(FAULT_NONE),
+            later_faults: AtomicUsize::new(0),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
+            fault_kind: Mutex::new(None),
             overflow: AtomicBool::new(false),
             max_duration_reached: AtomicBool::new(false),
             tap: Mutex::new(Vec::new()),

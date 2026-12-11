@@ -29,6 +29,12 @@ pub const ESCAPE_RELEASED: u8 = 0;
 pub const ESCAPE_HELD: u8 = 1;
 /// Asked for, refused: another program holds Esc.
 pub const ESCAPE_REFUSED: u8 = 2;
+/// Esc requests posted to the hotkey thread and not yet handled: a "released" state
+/// with one waiting may be about to change (review 2026-12-10, C3-02).
+static ESCAPE_PENDING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Windows refused the last release of Esc (UnregisterHotKey failed).
+static ESCAPE_UNREGISTER_FAILED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HotkeyEvent {
@@ -124,8 +130,9 @@ fn register(id: i32, shortcut: Shortcut) -> bool {
     }
 }
 
-fn unregister(id: i32) {
-    unsafe { UnregisterHotKey(std::ptr::null_mut(), id) };
+/// Whether Windows released the shortcut.
+fn unregister(id: i32) -> bool {
+    unsafe { UnregisterHotKey(std::ptr::null_mut(), id) != 0 }
 }
 
 fn release(held: HotkeyStatus) {
@@ -253,7 +260,10 @@ impl HotkeyService {
                                 ) != 0
                             };
                         } else if !wanted && escape {
-                            unregister(ESCAPE_ID);
+                            if !unregister(ESCAPE_ID) {
+                                ESCAPE_UNREGISTER_FAILED
+                                    .store(true, std::sync::atomic::Ordering::Release);
+                            }
                             escape = false;
                         }
                         ESCAPE.store(
@@ -263,6 +273,11 @@ impl HotkeyService {
                                 (false, false) => ESCAPE_RELEASED,
                             },
                             std::sync::atomic::Ordering::Release,
+                        );
+                        let _ = ESCAPE_PENDING.fetch_update(
+                            std::sync::atomic::Ordering::AcqRel,
+                            std::sync::atomic::Ordering::Acquire,
+                            |pending| pending.checked_sub(1),
                         );
                     } else if msg.message == WM_REBIND {
                         while let Ok((wanted, reply)) = incoming.try_recv() {
@@ -304,7 +319,17 @@ impl HotkeyService {
     /// Asynchronous: `escape` tells the outcome once the hotkey thread has handled it.
     /// Returns whether the request was posted.
     pub fn set_escape(&self, active: bool) -> bool {
-        unsafe { PostThreadMessageW(self.thread_id, WM_ESCAPE, usize::from(active), 0) != 0 }
+        ESCAPE_PENDING.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let posted =
+            unsafe { PostThreadMessageW(self.thread_id, WM_ESCAPE, usize::from(active), 0) != 0 };
+        if !posted {
+            let _ = ESCAPE_PENDING.fetch_update(
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+                |pending| pending.checked_sub(1),
+            );
+        }
+        posted
     }
 
     /// Whether Esc is held, released or was refused (ESCAPE_*).
@@ -314,14 +339,33 @@ impl HotkeyService {
 
     /// Give Esc back and wait (up to 200 ms) until it is: before text is entered, so the
     /// key is not taken from the window being typed into (C2-04).
-    pub fn release_escape_now(&self) {
-        if self.escape() == ESCAPE_RELEASED || !self.set_escape(false) {
-            return;
+    /// Returns how it went, for the diagnostics; None when Esc was already given back
+    /// and no request was waiting. Input goes ahead either way: the failures are counted
+    /// first, to see whether they happen at all (review 2026-12-10, C3-02).
+    pub fn release_escape_now(&self) -> Option<crate::diagnostics::EscapeRelease> {
+        use crate::diagnostics::EscapeRelease;
+        use std::sync::atomic::Ordering;
+        if self.escape() == ESCAPE_RELEASED && ESCAPE_PENDING.load(Ordering::Acquire) == 0 {
+            return None;
         }
+        ESCAPE_UNREGISTER_FAILED.store(false, Ordering::Release);
+        if !self.set_escape(false) {
+            return Some(EscapeRelease::NotPosted);
+        }
+        // Released, and every request before this one handled (the release is last).
+        let done =
+            || self.escape() == ESCAPE_RELEASED && ESCAPE_PENDING.load(Ordering::Acquire) == 0;
         let until = Instant::now() + Duration::from_millis(200);
-        while self.escape() != ESCAPE_RELEASED && Instant::now() < until {
+        while !done() && Instant::now() < until {
             thread::sleep(Duration::from_millis(2));
         }
+        Some(if !done() {
+            EscapeRelease::TimedOut
+        } else if ESCAPE_UNREGISTER_FAILED.load(Ordering::Acquire) {
+            EscapeRelease::UnregisterFailed
+        } else {
+            EscapeRelease::Released
+        })
     }
 
     pub fn bound(&self) -> Bindings {

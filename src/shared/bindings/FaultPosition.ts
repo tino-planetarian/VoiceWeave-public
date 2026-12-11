@@ -12,4 +12,9 @@ audio_ms: number,
 /**
  * All Xruns reported during the recording, including a tolerated start-up one.
  */
-xruns: number, };
+xruns: number, 
+/**
+ * Fatal errors after the first one (which alone decides the kind). Absent in
+ * records written before 2026-12-11.
+ */
+later_faults: number, };

@@ -20,6 +20,7 @@ VoiceWeave は Windows 用のアプリですが、土台の Tauri 2 は macOS �
 
 - `src-tauri/Cargo.toml` の `windows`、`windows-sys`、`clipboard-win` が、Windows 専用の指定（`[target.'cfg(windows)'.dependencies]`）になっていません。
 - いくつかのファイルが、Windows の機能を条件なしで直接呼んでいます。
+- `src-tauri/build.rs` のマニフェスト埋め込み（`app.manifest`）は、Windows の MSVC でビルドするときだけ動きます。Mac では何もしないので、手を入れる必要はありません。
 
 最初の作業は、**Mac でビルドが通る状態にすること**です。手順は「おすすめの順番」の 1〜3 に書いています。
 

@@ -1,6 +1,6 @@
 [package]
 name = "voiceweave"
-version = "0.3.21"
+version = "0.3.22"
 description = "Local Windows voice input"
 authors = []
 edition = "2021"

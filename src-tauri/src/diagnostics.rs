@@ -177,6 +177,10 @@ pub struct FaultPosition {
     pub audio_ms: u64,
     /// All Xruns reported during the recording, including a tolerated start-up one.
     pub xruns: usize,
+    /// Fatal errors after the first one (which alone decides the kind). Absent in
+    /// records written before 2026-12-11.
+    #[serde(default)]
+    pub later_faults: usize,
 }
 
 /// Which recognition path produced the text. Fixed values only.
@@ -453,6 +457,8 @@ pub struct DiagnosticsSnapshot {
     /// Gaps in the audio by how full memory was, kept across restarts: to tell whether
     /// lost audio follows a memory shortage (compare before and after adding memory).
     pub gaps: GapStats,
+    /// How giving Esc back before input went, kept across restarts (C3-02).
+    pub escape: EscapeStats,
     /// Counts and duration statistics since start. No per-attempt records or text.
     pub summary: SessionSummary,
     /// The history file could not be read or written (None: fine).
@@ -536,6 +542,54 @@ pub struct SlowRecord {
     pub cloud_attempts: Option<Vec<crate::cloud::CloudTrace>>,
 }
 
+/// How giving Esc back before input went (review 2026-12-10, C3-02). Input still goes
+/// ahead either way; these are counted to see whether a failure happens at all.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum EscapeRelease {
+    /// Windows confirmed it.
+    Released,
+    /// The request could not be handed to the shortcut thread.
+    NotPosted,
+    /// Not given back within the 200 ms wait.
+    TimedOut,
+    /// Windows refused to release it (UnregisterHotKey failed).
+    UnregisterFailed,
+}
+
+/// Counts of EscapeRelease, kept across restarts.
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct EscapeStats {
+    /// When counting began (Unix seconds; 0: nothing counted yet).
+    #[serde(default)]
+    pub since: u64,
+    #[serde(default)]
+    pub released: u64,
+    #[serde(default)]
+    pub not_posted: u64,
+    #[serde(default)]
+    pub timed_out: u64,
+    #[serde(default)]
+    pub unregister_failed: u64,
+}
+
+impl EscapeStats {
+    fn count(&mut self, result: EscapeRelease, now: u64) {
+        if self.since == 0 {
+            self.since = now;
+        }
+        let slot = match result {
+            EscapeRelease::Released => &mut self.released,
+            EscapeRelease::NotPosted => &mut self.not_posted,
+            EscapeRelease::TimedOut => &mut self.timed_out,
+            EscapeRelease::UnregisterFailed => &mut self.unregister_failed,
+        };
+        *slot += 1;
+    }
+}
+
 /// Recordings and the gaps in them, for one range of memory use at the start.
 #[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
@@ -612,6 +666,7 @@ struct History {
     errors: Vec<ErrorRecord>,
     slow: Vec<SlowRecord>,
     gaps: GapStats,
+    escape: EscapeStats,
 }
 
 /// The file as read: each record on its own, so one a later version changed (a renamed
@@ -626,6 +681,8 @@ struct StoredHistory {
     slow: Vec<serde_json::Value>,
     #[serde(default)]
     gaps: Option<serde_json::Value>,
+    #[serde(default)]
+    escape: Option<serde_json::Value>,
 }
 
 /// Read the history file. Ok(None): there is none yet. Err: it is there but cannot be used.
@@ -651,6 +708,10 @@ fn read_history(path: &std::path::Path) -> Result<Option<History>, ReadProblem> 
         slow: each(stored.slow),
         gaps: stored
             .gaps
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default(),
+        escape: stored
+            .escape
             .and_then(|value| serde_json::from_value(value).ok())
             .unwrap_or_default(),
     }))
@@ -787,6 +848,7 @@ impl DiagnosticsStore {
         snapshot.recent_errors = history.errors;
         snapshot.recent_slow = history.slow;
         snapshot.gaps = history.gaps;
+        snapshot.escape = history.escape;
         for record in &mut snapshot.recent_errors {
             record.earlier_run = true;
         }
@@ -951,6 +1013,16 @@ impl DiagnosticsStore {
         self.save(pending)
     }
 
+    /// Count how giving Esc back before input went.
+    pub fn escape_released(&self, result: EscapeRelease) -> DiagnosticsSnapshot {
+        let mut state = self.state.lock().expect("diagnostics lock");
+        state.snapshot.escape.count(result, unix_now());
+        state.snapshot.revision += 1;
+        let pending = state.pending_save();
+        drop(state);
+        self.save(pending)
+    }
+
     pub fn failed(&self, report: FailureReport) -> DiagnosticsSnapshot {
         let mut state = self.state.lock().expect("diagnostics lock");
         push_recent(
@@ -978,6 +1050,7 @@ impl StoreState {
             errors: self.snapshot.recent_errors.clone(),
             slow: self.snapshot.recent_slow.clone(),
             gaps: self.snapshot.gaps,
+            escape: self.snapshot.escape,
         };
         let bytes = serde_json::to_vec_pretty(&history).ok()?;
         Some((self.snapshot.revision, path, bytes))
@@ -1120,13 +1193,48 @@ mod tests {
         assert_eq!(state.latest.unwrap().attempt, 20);
         assert_eq!(state.revision, 21);
         let json = serde_json::to_value(store.snapshot()).unwrap();
-        // revision, latest, last_error, last_empty, recent_errors, recent_slow, gaps, summary,
-        // history_problem
-        assert_eq!(json.as_object().unwrap().len(), 9);
+        // revision, latest, last_error, last_empty, recent_errors, recent_slow, gaps, escape,
+        // summary, history_problem
+        assert_eq!(json.as_object().unwrap().len(), 10);
         assert!(state.last_empty.is_none());
         assert!(json.get("history").is_none());
         assert_eq!(state.summary.attempts, 20);
         assert_eq!(state.summary.delivered, 20);
+    }
+
+    #[test]
+    fn escape_release_counts_survive_a_restart_and_older_files_read_zero() {
+        let path = std::env::temp_dir().join(format!("vw-history-{}.json", Uuid::new_v4()));
+        let store = DiagnosticsStore::with_history(path.clone());
+        store.escape_released(EscapeRelease::Released);
+        store.escape_released(EscapeRelease::Released);
+        store.escape_released(EscapeRelease::TimedOut);
+        store.escape_released(EscapeRelease::UnregisterFailed);
+        store.escape_released(EscapeRelease::NotPosted);
+        let restarted = DiagnosticsStore::with_history(path.clone()).snapshot();
+        assert!(restarted.escape.since > 0);
+        assert_eq!(
+            (
+                restarted.escape.released,
+                restarted.escape.timed_out,
+                restarted.escape.unregister_failed,
+                restarted.escape.not_posted
+            ),
+            (2, 1, 1, 1)
+        );
+        // A file from before the counts (no "escape") starts them at zero.
+        std::fs::write(&path, br#"{"schema_version":1,"errors":[],"slow":[]}"#).unwrap();
+        let older = DiagnosticsStore::with_history(path.clone()).snapshot();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(older.escape, EscapeStats::default());
+        assert_eq!(older.history_problem, None);
+    }
+
+    #[test]
+    fn a_fault_position_written_before_later_faults_still_loads() {
+        let old: FaultPosition =
+            serde_json::from_str(r#"{"callback":2,"audio_ms":20,"xruns":3}"#).unwrap();
+        assert_eq!(old.later_faults, 0);
     }
 
     #[test]
@@ -1144,7 +1252,12 @@ mod tests {
                 stage: FailureStage::CaptureStream,
                 code: FailureCode::AudioStream,
                 backend_kind: Some(BackendKind::Xrun),
-                fault_position: None,
+                fault_position: Some(FaultPosition {
+                    callback: 40,
+                    audio_ms: 800,
+                    xruns: 2,
+                    later_faults: 1,
+                }),
                 memory: Some(memory),
                 gpu: None,
                 cloud_fallback: None,
@@ -1192,6 +1305,14 @@ mod tests {
         // Newest first, at most five, marked as from before the restart.
         assert_eq!(restarted.recent_errors.len(), HISTORY_LIMIT);
         assert_eq!(restarted.recent_errors[0].report.attempt, 7);
+        // Errors after the first fatal one are kept with it (review 2026-12-10, C3-07).
+        assert_eq!(
+            restarted.recent_errors[0]
+                .report
+                .fault_position
+                .map(|position| position.later_faults),
+            Some(1)
+        );
         assert!(restarted
             .recent_errors
             .iter()

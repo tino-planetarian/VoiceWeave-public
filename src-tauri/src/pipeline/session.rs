@@ -24,6 +24,9 @@ pub(crate) struct SessionFlags {
     /// The session a stop from the lock screen is waiting for, when the command queue was
     /// full; 0 when none.
     lock_stop: AtomicU64,
+    /// The recognizer is being prepared again with a last result to give: re-paste and
+    /// copy of it are taken meanwhile (they do not need the recognizer).
+    last_result_while_loading: AtomicBool,
 }
 
 impl SessionFlags {
@@ -67,6 +70,15 @@ impl SessionFlags {
     /// The waiting stop from the lock screen, once.
     pub(crate) fn take_lock_stop(&self) -> Option<u64> {
         Some(self.lock_stop.swap(0, Ordering::AcqRel)).filter(|&session| session != 0)
+    }
+
+    pub(crate) fn serve_last_result_while_loading(&self, serve: bool) {
+        self.last_result_while_loading
+            .store(serve, Ordering::Release);
+    }
+
+    pub(crate) fn last_result_while_loading(&self) -> bool {
+        self.last_result_while_loading.load(Ordering::Acquire)
     }
 
     /// Whether a stop from the lock screen for `session` still concerns the session now.
