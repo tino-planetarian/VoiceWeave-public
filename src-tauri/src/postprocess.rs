@@ -68,6 +68,62 @@ const CONNECTIVES: [(&str, &[char]); 12] = [
 
 const MARKS: [char; 6] = ['、', '。', '？', '！', '?', '!'];
 
+/// The next character shows that a polite ending runs on instead of closing the sentence
+/// (…ですが, …ますので, …でしたら, …ませんか, …ですね, …ですって, …ですとか).
+const RUNS_ON: [char; 21] = [
+    'か', 'が', 'け', 'の', 'と', 'ね', 'よ', 'な', 'わ', 'し', 'も', 'ら', 'で', 'は', 'っ', 'ー',
+    'ん', 'を', 'に', 'へ', 'や',
+];
+/// A particle right before ます shows it is not the polite ending (利用者がますます増える).
+const NOT_BEFORE_MASU: [char; 10] = ['が', 'を', 'は', 'も', 'に', 'で', 'と', 'へ', 'の', 'や'];
+/// At least this much must follow a full stop made from a polite ending alone, so a short
+/// afterthought (…お願いします本当に) is not cut off as a sentence of its own.
+const MIN_AFTER_SENTENCE: usize = 4;
+
+/// Whether the characters before `end` finish with a polite sentence ending (です, ました,
+/// ください …), and not with ます glued to a particle.
+fn polite_ending_at(chars: &[char], end: usize) -> bool {
+    SENTENCE_ENDINGS
+        .iter()
+        .chain(SENTENCE_ENDINGS_EXTRA.iter())
+        .any(|ending| {
+            let len = ending.chars().count();
+            ends_with_at(chars, end, ending)
+                && !(*ending == "ます"
+                    && end > len
+                    && NOT_BEFORE_MASU.contains(&chars[end - len - 1]))
+        })
+}
+
+/// After a comma the next word is a new phrase (よろしく, なお, しかし …), so it runs on only
+/// when nothing follows or a lone sentence-final particle does (…です、ね).
+fn runs_on_after_comma(chars: &[char], start: usize) -> bool {
+    match chars.get(start) {
+        None => true,
+        Some(c) if c.is_whitespace() => true,
+        Some('ね' | 'よ' | 'な' | 'わ') => chars
+            .get(start + 1)
+            .is_none_or(|next| MARKS.contains(next) || next.is_whitespace()),
+        Some(_) => false,
+    }
+}
+
+/// Whether a text (without marks) finishes with a polite sentence ending.
+pub fn ends_politely(chars: &[char]) -> bool {
+    polite_ending_at(chars, chars.len())
+}
+
+/// Whether text continuing at `start` shows the ending before it runs on.
+fn runs_on_at(chars: &[char], start: usize) -> bool {
+    match chars.get(start) {
+        None => true,
+        Some(c) if RUNS_ON.contains(c) => true,
+        // くださいませ
+        Some('ま') => chars.get(start + 1) == Some(&'せ'),
+        Some(_) => false,
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct ProcessedText {
     pub raw: String,
@@ -112,16 +168,17 @@ fn punctuate_run(chars: &[char], rules: &mut Vec<&'static str>) -> Vec<char> {
                 }
             }
             if before >= MIN_BEFORE {
-                let closes_sentence = SENTENCE_ENDINGS
-                    .iter()
-                    .chain(SENTENCE_ENDINGS_EXTRA.iter())
-                    .any(|ending| ends_with_at(chars, i, ending))
-                    && OPENERS.iter().any(|(word, blocked)| {
-                        let len = word.chars().count();
-                        starts_with_at(chars, i, word)
-                            && chars.get(i + len).is_some_and(|c| !blocked.contains(c))
-                            && after >= len + 2
-                    });
+                // A polite ending closes the sentence when a sentence opener follows, or
+                // when what follows shows no sign of running on (2026-12-12: the user found
+                // long texts left without any 。).
+                let opener_follows = OPENERS.iter().any(|(word, blocked)| {
+                    let len = word.chars().count();
+                    starts_with_at(chars, i, word)
+                        && chars.get(i + len).is_some_and(|c| !blocked.contains(c))
+                        && after >= len + 2
+                });
+                let closes_sentence = polite_ending_at(chars, i)
+                    && (opener_follows || (after >= MIN_AFTER_SENTENCE && !runs_on_at(chars, i)));
                 if closes_sentence {
                     out.push('。');
                     rules.push("punct.sentence_break");
@@ -146,8 +203,12 @@ fn punctuate_run(chars: &[char], rules: &mut Vec<&'static str>) -> Vec<char> {
     out
 }
 
-/// Insert punctuation into long unmarked runs. Text that Whisper already punctuated is
-/// kept exactly; only the long mark-free stretches between its marks are considered.
+/// Insert punctuation into long unmarked runs, and close sentences left open with a comma.
+/// Marks already in the text stay where they are; the only one ever changed is a 、 right
+/// after a polite sentence ending (…です、それから), which becomes 。 (2026-12-12: the
+/// recognizer and the local AI often chain whole sentences with 、, which also kept the
+/// text from being split into paragraphs). Otherwise only the long mark-free stretches
+/// between marks are considered.
 pub fn punctuate(raw: &str) -> ProcessedText {
     let mut rules = Vec::new();
     let mut result = String::with_capacity(raw.len() + 16);
@@ -160,10 +221,22 @@ pub fn punctuate(raw: &str) -> ProcessedText {
         }
         run.clear();
     };
-    for c in raw.chars() {
+    let all: Vec<char> = raw.chars().collect();
+    for (index, &c) in all.iter().enumerate() {
         if MARKS.contains(&c) || c == '\n' {
             flush(&mut run, &mut result, &mut rules);
-            result.push(c);
+            // The longest ending (お願いします) and the character before ます fit in 8.
+            let mut before: Vec<char> = result.chars().rev().take(8).collect();
+            before.reverse();
+            if c == '、'
+                && polite_ending_at(&before, before.len())
+                && !runs_on_after_comma(&all, index + 1)
+            {
+                result.push('。');
+                rules.push("punct.comma_to_full_stop");
+            } else {
+                result.push(c);
+            }
         } else {
             run.push(c);
         }
@@ -719,8 +792,54 @@ mod tests {
     fn an_opener_at_the_start_gets_a_comma_and_a_follow_on_sentence_is_closed() {
         assert_eq!(
             text("それから会議室の予約も忘れずに入れておいてくださいありがとうございますまた来週の資料も共有してください"),
-            "それから、会議室の予約も忘れずに入れておいてくださいありがとうございます。また、来週の資料も共有してください"
+            "それから、会議室の予約も忘れずに入れておいてください。ありがとうございます。また、来週の資料も共有してください"
         );
+    }
+
+    #[test]
+    fn a_polite_ending_closes_the_sentence_unless_the_next_words_run_on() {
+        assert_eq!(
+            text("昨日の打ち合わせの件で連絡しました資料は共有フォルダーに置いてありますお手すきの際にご確認ください"),
+            "昨日の打ち合わせの件で連絡しました。資料は共有フォルダーに置いてあります。お手すきの際にご確認ください"
+        );
+        // …ですが / …ますので / …でしたら / …ませんか / …ですね / …ですって / くださいませ
+        for raw in [
+            "この部分は前回の資料と同じですが数字だけ新しくなっています",
+            "この部分は前回の資料と同じ形にしますので数字だけ確認してください",
+            "この部分が前回の資料と同じでしたら数字だけ確認してください",
+            "この部分を前回の資料と同じ形にしませんか数字だけ変えればよいです",
+            "この部分は前回の資料と同じなのですってさっき聞きました",
+            "この部分は前回の資料と同じ形でお送りくださいませ数字は新しく",
+        ] {
+            let out = text(raw);
+            assert!(!out.contains('。'), "{out}");
+        }
+        // ます glued to a particle is not the polite ending (利用者がますます増える).
+        let out = text("このアプリを使っている利用者がますます増えているので対応を考えたいです");
+        assert!(!out.contains("が。"), "{out}");
+        // A short afterthought is not cut off as a sentence of its own.
+        assert_eq!(
+            text("まずいことになりましたのでどうにかしてくださいお願いします本当に"),
+            "まずいことになりましたので、どうにかしてください。お願いします本当に"
+        );
+    }
+
+    #[test]
+    fn a_comma_after_a_polite_ending_becomes_a_full_stop() {
+        let processed = punctuate("会議は三時からです、場所は二階の会議室です、資料は各自でお持ちください、よろしくお願いします。");
+        assert_eq!(
+            processed.text,
+            "会議は三時からです。場所は二階の会議室です。資料は各自でお持ちください。よろしくお願いします。"
+        );
+        assert!(processed.rules.contains(&"punct.comma_to_full_stop"));
+        // Not when the sentence runs on, not after other words, and not at the very end.
+        for raw in [
+            "資料は送りますが、確認は来週です、ね",
+            "えーと、会議は三時から、場所は二階",
+            "会議は三時からです、",
+        ] {
+            assert_eq!(punctuate(raw).text, raw);
+        }
     }
 
     #[test]

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Help } from "./Help";
 
 export type DictionaryEntry = { id: string; term: string; aliases: string[]; enabled: boolean; note?: string; hint?: boolean };
 export type DictionaryPreview = { text: string; replacements: number; hints: string[] };
@@ -55,7 +56,6 @@ export function DictionaryEditor({ entries, disabled, onChange, preview, newId }
   };
 
   return <div className="dictionary">
-    <p className="detail">「語」には、正しく入力してほしい表記（固有名詞など）を書きます。認識の手がかりとして使います（目安として合計200文字まで）。「よくある誤認識」には、登録しないと誤って出てしまう書き方を書くと、その語に置き換えます。1つの語にいくつでも登録できます。</p>
 
     <div className="dictionary-form" aria-label={editing ? "辞書の語を編集" : "辞書に語を登録"}>
       <label>
@@ -84,12 +84,11 @@ export function DictionaryEditor({ entries, disabled, onChange, preview, newId }
           placeholder="例: AIの名前（Anthropic社）。AIやアプリの話をするときに使う"
           onChange={(event) => setDraft({ ...draft, note: event.target.value })} />
       </label>
-      <label className="hint-toggle">
+      <Help title={<label className="hint-toggle">
         <input type="checkbox" checked={draft.hint} disabled={disabled}
           onChange={(event) => setDraft({ ...draft, hint: event.target.checked })} />
         聞き取りのヒントにも使う
-      </label>
-      <p className="detail">オフにすると、聞き取りの前のヒントには使わず、置き換えと整形のAIへの説明だけに使います。話していないのに書かれる言葉（珍しい作品名など）や、ふつうの言葉と取り違えやすい言葉（Claude とクラウドなど）はオフがおすすめです。</p>
+      </label>}>オフにすると、聞き取りの前のヒントには使わず、置き換えと整形のAIへの説明だけに使います。話していないのに書かれる言葉（珍しい作品名など）や、ふつうの言葉と取り違えやすい言葉（Claude とクラウドなど）はオフがおすすめです。</Help>
       {draft.aliases.length > 0 && <ul className="alias-chips" aria-label="追加した誤認識">
         {draft.aliases.map((alias) => <li key={alias}>
           {alias}

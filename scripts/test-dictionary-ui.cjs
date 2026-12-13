@@ -6,11 +6,17 @@ const path = require('node:path');
 const ts = require('typescript');
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
+// The folded explanations (Help.tsx), compiled the same way.
+const help = {};
+new Function('require', 'exports', ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/Help.tsx'), 'utf8'), {
+  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
+}).outputText)(require, help);
+const withHelp = (name) => (name === './Help' ? help : require(name));
 const compiled = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/DictionaryEditor.tsx'), 'utf8'), {
   compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
 }).outputText;
 const component = {};
-new Function('require', 'exports', compiled)(require, component);
+new Function('require', 'exports', compiled)(withHelp, component);
 const render = (props) => renderToStaticMarkup(React.createElement(component.DictionaryEditor, {
   entries: [], disabled: false, onChange() {}, preview: async () => ({ text: '', replacements: 0, hints: [] }),
   newId: () => 'id', ...props,

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Help } from "./Help";
 
 export type RecognitionModeValue = "local" | "cloud";
 
@@ -110,7 +111,7 @@ export function RecognitionMode({ value, disabled, onSwitch, groq }: {
       </div>
     </div>}
     {value === "cloud" && <div className="mode-key">
-      <p>GroqのAPIキー: {hasKey === null ? "確認中" : hasKey ? "登録済み（Windowsの資格情報に保存）" : "未登録"}</p>
+      <Help as="p" title={<>GroqのAPIキー: {hasKey === null ? "確認中" : hasKey ? "登録済み（Windowsの資格情報に保存）" : "未登録"}</>}>キーは console.groq.com の「API Keys」で作れます（無料プランはカード登録なし）。キーは画面に戻らず、Windowsの資格情報にだけ保存します。</Help>
       <div className="alias-row">
         <input type="password" aria-label="GroqのAPIキー" placeholder={hasKey ? "新しいキーで置き換える" : "gsk_ で始まるキーを貼り付け"}
           value={key} autoComplete="off" onChange={(event) => setKey(event.target.value)} />
@@ -122,7 +123,6 @@ export function RecognitionMode({ value, disabled, onSwitch, groq }: {
         }}>削除</button>}
       </div>
       {keyMessage && <p className="detail" role="status">{keyMessage}</p>}
-      <p className="detail">キーは console.groq.com の「API Keys」で作れます（無料プランはカード登録なし）。キーは画面に戻らず、Windowsの資格情報にだけ保存します。</p>
     </div>}
   </section>;
 }

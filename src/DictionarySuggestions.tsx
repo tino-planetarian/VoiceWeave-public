@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { DictionaryEntry } from "./DictionaryEditor";
+import { Help } from "./Help";
 
 export type Candidate = { term: string; alias: string };
 
@@ -74,8 +75,7 @@ export function DictionarySuggestions({ entries, glossary, disabled, onChange, o
   if (candidates.length === 0 && screenWords.length === 0) return null;
   return <div className="dictionary-suggestions" aria-label="辞書の候補">
     {candidates.length > 0 && <>
-    <h3>辞書の候補</h3>
-    <p className="detail">整形モードのAIが用語を直した箇所です。登録すると、次からふだんの入力でもこの書き方を用語に置き換えます。左側がふだんの言葉（例:「設計」→「赤経」）のときは、どの話でも置き換わるので登録しないでください。登録したあと「保存して適用」で保存します。候補はアプリを閉じると消えます。</p>
+    <Help as="h3" title="辞書の候補">整形モードのAIが用語を直した箇所です。登録すると、次からふだんの入力でもこの書き方を用語に置き換えます。左側がふだんの言葉（例:「設計」→「赤経」）のときは、どの話でも置き換わるので登録しないでください。登録したあと「保存して適用」で保存します。候補はアプリを閉じると消えます。</Help>
     <ul>
       {candidates.map((candidate) => <li key={`${candidate.term}\u0000${candidate.alias}`}>
         <span>「{candidate.alias}」→「{candidate.term}」</span>
@@ -88,8 +88,7 @@ export function DictionarySuggestions({ entries, glossary, disabled, onChange, o
     </ul>
     </>}
     {screenWords.length > 0 && <>
-    <h3>画面によく出る言葉</h3>
-    <p className="detail">録音中に画面に何度も出ていて、用語集にも辞書にもない言葉です。用語集に追加すると、画面に出ているときに聞き取りの手がかりになり、整形のAIもこの表記を使います。追加したあと「保存して適用」で保存します。候補はアプリを閉じると消えます。</p>
+    <Help as="h3" title="画面によく出る言葉">録音中に画面に何度も出ていて、用語集にも辞書にもない言葉です。用語集に追加すると、画面に出ているときに聞き取りの手がかりになり、整形のAIもこの表記を使います。追加したあと「保存して適用」で保存します。候補はアプリを閉じると消えます。</Help>
     <ul>
       {screenWords.map((word) => <li key={word}>
         <span>「{word}」</span>

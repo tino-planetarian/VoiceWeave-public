@@ -17,6 +17,7 @@ import { ShortcutInput } from "./ShortcutInput";
 import { PolishPanel, type CloudApi, type PolishSettings } from "./PolishPanel";
 import { OllamaGuide } from "./OllamaGuide";
 import { RecognitionMode, type GroqApi, type RecognitionModeValue } from "./RecognitionMode";
+import { Help } from "./Help";
 
 type WorkerProbe = { version: string };
 type HotkeyStatus = { record: boolean; repaste: boolean; polish?: boolean; compose?: boolean; english?: boolean };
@@ -488,7 +489,7 @@ function App() {
         {settings && <section className="panel" aria-labelledby="basic-title">
           <h2 id="basic-title">ふだん使う設定</h2>
           <fieldset className="shortcut-fields">
-            <legend>ショートカット</legend>
+            <Help as="legend" title="ショートカット">欄をクリックして、使いたいキーを押すと設定できます（例: Ctrl+5）。英字・数字・Spaceには Ctrl・Alt・Win を組み合わせます。ほかのアプリが使っていて登録できないときは以前のまま残します。録音中・認識中・整形中に Esc を押すと、取り消して何も入力しません。</Help>
             <div className="shortcut-grid">
               <div>
                 <ShortcutInput label="録音の開始・停止" value={settings.shortcuts.record} disabled={settingsBusy}
@@ -504,12 +505,11 @@ function App() {
               </div>
             </div>
             {sameShortcut && <p className="field-error" role="alert">録音と再入力に同じショートカットは使えません。どちらかを別のキーにしてください。</p>}
-            <label>
+            <Help title={<label>
               <input type="checkbox" checked={settings.shortcuts.english_enabled ?? false} disabled={settingsBusy}
                 onChange={(event) => setSettings({ ...settings, shortcuts: { ...settings.shortcuts, english_enabled: event.target.checked } })} />
               英語で話すときのショートカットを使う（試験中）
-            </label>
-            <p className="detail">英語のときはこのキーで録音します。{cloudMode ? "クラウドの方式なので、Groqへ英語として送ります。" : "標準（turbo）・高精度（large-v3）は、同じモデルで英語として聞きます（追加のモデルは要りません）。Parakeet 日本語は日本語専用のため、英語用のモデル（Parakeet 英語版・CPUで動作、準備に約15秒、メモリ約1GB）を一緒に使います。"}句読点と大文字は認識が付けます。日本語向けの整形（言いよどみの除去・段落分け・F9の整形）は使いません。</p>
+            </label>}>英語のときはこのキーで録音します。{cloudMode ? "クラウドの方式なので、Groqへ英語として送ります。" : "標準（turbo）・高精度（large-v3）は、同じモデルで英語として聞きます（追加のモデルは要りません）。Parakeet 日本語は日本語専用のため、英語用のモデル（Parakeet 英語版・CPUで動作、準備に約15秒、メモリ約1GB）を一緒に使います。"}句読点と大文字は認識が付けます。日本語向けの整形（言いよどみの除去・段落分け・F9の整形）は使いません。</Help>
             {settings.shortcuts.english_enabled && !cloudMode && settings.recognition.preset === "parakeet-ja" && !installed("parakeet-en") && <div className="alias-row">
               <p className="detail warning">Parakeet 日本語で英語を使うには、英語用のモデル（約0.7GB）の導入が必要です。</p>
               {modelInstalling && modelPreset === "parakeet-en"
@@ -525,7 +525,6 @@ function App() {
               <p className="detail">いま登録中の {savedShortcuts?.english ?? "Shift+F8"}: {saved?.shortcuts.english_enabled ? hotkeyLabel(hotkeys?.english ?? false, "登録済み", "登録済み", "登録済み（録音は準備中）") : "保存すると登録します"}</p>
             </div>}
             {englishClash && <p className="field-error" role="alert">英語のショートカットは、ほかのショートカットと別のキーにしてください。</p>}
-            <p className="detail">欄をクリックして、使いたいキーを押すと設定できます（例: Ctrl+5）。英字・数字・Spaceには Ctrl・Alt・Win を組み合わせます。ほかのアプリが使っていて登録できないときは以前のまま残します。録音中・認識中・整形中に Esc を押すと、取り消して何も入力しません。</p>
             <button type="button" disabled={settingsBusy}
               onClick={() => setSettings({ ...settings, shortcuts: { ...settings.shortcuts, record: "F8", repaste: "Ctrl+Alt+V" } })}>
               既定（F8・Ctrl+Alt+V）に戻す
@@ -538,7 +537,7 @@ function App() {
             onChange={(input_device) => setSettings({ ...settings, input_device })}
             onRefresh={() => { setMicrophones(null); void refreshMicrophones(); }}
           />}
-          <label>
+          <Help title={<label>
             <input
               type="checkbox"
               checked={settings.remove_fillers ?? false}
@@ -546,9 +545,8 @@ function App() {
               onChange={(event) => setSettings({ ...settings, remove_fillers: event.target.checked })}
             />
             言いよどみ（「えーと、」「あのー、」など）を取り除く
-          </label>
-          <p className="detail">文の切れ目に単独で出たものだけを取り除き、「あの山」のような意味のある言葉は残します。</p>
-          <label>
+          </label>}>文の切れ目に単独で出たものだけを取り除き、「あの山」のような意味のある言葉は残します。</Help>
+          <Help title={<label>
             <input
               type="checkbox"
               checked={settings.fix_restatements ?? true}
@@ -556,9 +554,8 @@ function App() {
               onChange={(event) => setSettings({ ...settings, fix_restatements: event.target.checked })}
             />
             言い直し（「3時、いや4時」など）を、直した方だけにする
-          </label>
-          <p className="detail">数字と単位、今日・明日などの日、曜日が、同じ種類で言い直されたときだけ働きます。「いやな予感」のような言葉はそのままです。</p>
-          <label>
+          </label>}>数字と単位、今日・明日などの日、曜日が、同じ種類で言い直されたときだけ働きます。「いやな予感」のような言葉はそのままです。</Help>
+          <Help title={<label>
             <input
               type="checkbox"
               checked={settings.tidy_numbers ?? true}
@@ -566,44 +563,39 @@ function App() {
               onChange={(event) => setSettings({ ...settings, tidy_numbers: event.target.checked })}
             />
             漢数字＋単位を数字にする（「二千二十六年」→「2026年」）
-          </label>
-          <p className="detail">年・月・日・時・分・円・個などの単位が後ろに付くときだけ変えます。「一緒」「十分」「三日月」のような言葉はそのままです。試験中の機能です。</p>
+          </label>}>年・月・日・時・分・円・個などの単位が後ろに付くときだけ変えます。「一緒」「十分」「三日月」のような言葉はそのままです。試験中の機能です。</Help>
           <label>
             <input type="checkbox" checked={settings.paragraphs ?? true} disabled={settingsBusy}
               onChange={(event) => setSettings({ ...settings, paragraphs: event.target.checked })} />
             長い文章を、話題の切れ目（「まず」「次に」「ところで」など）で段落に分ける
           </label>
-          <label>
+          <Help title={<label>
             <input type="checkbox" checked={settings.screen_context ?? false} disabled={settingsBusy}
               onChange={(event) => setSettings({ ...settings, screen_context: event.target.checked })} />
             画面の言葉を、聞き取りと整形の手がかりにする（試験中）
-          </label>
-          <p className="detail">録音を始めたときに、入力先と、画面に見えているウィンドウ（最大3つ）の表示中の文字を読みます（メニュー・タブ・ボタン・パスワード欄は読みません）。ふだんの入力では、用語集と辞書の言葉のうち画面に出ているものだけを聞き取りのヒントにします（認識をPC内で行うときは、PC内だけで使います。認識を「クラウド（Groq）」にしているときは、「クラウド認識に添えるヒント」をオンにした場合だけ、Groqへ送られます）。整形モードで外部のAIを使うときは、画面の文字の一部（最大2000字）も参考として送ります。読んだ文字は保存しません（拾った用語は診断タブで確認できます）。</p>
-          {settings.punctuation && <label>
-            句読点の補い方（早口で間がなく、句読点のない長い部分だけに使います）
-            <select value={settings.punctuation.mode} disabled={settingsBusy}
+          </label>}>録音を始めたときに、入力先と、画面に見えているウィンドウ（最大3つ）の表示中の文字を読みます（メニュー・タブ・ボタン・パスワード欄は読みません）。ふだんの入力では、用語集と辞書の言葉のうち画面に出ているものだけを聞き取りのヒントにします（認識をPC内で行うときは、PC内だけで使います。認識を「クラウド（Groq）」にしているときは、「クラウド認識に添えるヒント」をオンにした場合だけ、Groqへ送られます）。整形モードで外部のAIを使うときは、画面の文字の一部（最大2000字）も参考として送ります。読んだ文字は保存しません（拾った用語は診断タブで確認できます）。</Help>
+          <p className="detail">画面に見えている文字を読みます（保存しません）。外部へ送られるのは、クラウド認識のヒントをオンにしたときと、整形で外部のAIを使うときだけです。</p>
+          {settings.punctuation && <>
+            <Help className="field-title" title="句読点の補い方">規則は、「です」「ました」「ください」などの文末に「。」を補い、文末に付いた「、」を「。」に直します。早口で句読点のない長い部分には、言葉のつながりから「、」も補います。PC内のAIは、句読点のない長い部分があるときだけ使い、その答えからは「、」「。」の位置だけを使います（文字は変えません）。</Help>
+            <select className="field-select" aria-label="句読点の補い方" value={settings.punctuation.mode} disabled={settingsBusy}
               onChange={(event) => setSettings({ ...settings, punctuation: { ...settings.punctuation!, mode: event.target.value as "rules" | "local_ai" } })}>
               <option value="rules">規則（標準・速い）</option>
               <option value="local_ai">PC内のAI（試験中・Ollamaが必要{nvidiaGpu === false ? "・このPCではおすすめしません" : ""}）</option>
             </select>
-          </label>}
+          </>}
           {settings.punctuation?.mode === "local_ai" && <>
-            <label>
-              句読点に使うAIモデル
-              <select value={settings.punctuation.model} disabled={settingsBusy}
-                onChange={(event) => setSettings({ ...settings, punctuation: { ...settings.punctuation!, model: event.target.value } })}>
-                {[...new Set(["gemma3:4b", "qwen2.5:7b", settings.punctuation.model])].map((model) => <option key={model} value={model}>{model}</option>)}
-              </select>
-            </label>
-            <label>
+            <Help className="field-title" title="句読点に使うAIモデル">AIを使うと、入力が約1〜1.5秒遅くなります。おすすめは gemma3:4b（qwen2.5:7b はより正確で、さらに約0.5秒遅い）。</Help>
+            <select className="field-select" aria-label="句読点に使うAIモデル" value={settings.punctuation.model} disabled={settingsBusy}
+              onChange={(event) => setSettings({ ...settings, punctuation: { ...settings.punctuation!, model: event.target.value } })}>
+              {[...new Set(["gemma3:4b", "qwen2.5:7b", settings.punctuation.model])].map((model) => <option key={model} value={model}>{model}</option>)}
+            </select>
+            <Help title={<label>
               <input type="checkbox" checked={settings.punctuation.auto_rules_when_low_memory ?? true} disabled={settingsBusy}
                 onChange={(event) => setSettings({ ...settings, punctuation: { ...settings.punctuation!, auto_rules_when_low_memory: event.target.checked } })} />
               パソコンのメモリが足りないときは、自動で「規則」にしてAIを止める
-            </label>
-            <p className="detail">メモリの使用率が90%を超える（または空きが約1GB未満）と、その間だけ規則で句読点を打ち、AIをメモリから降ろします。そのような状態が続くと、録音の右下に、設定を「規則」に切り替えるかどうかの確認が1度だけ出ます。</p>
+            </label>}>メモリの使用率が90%を超える（または空きが約1GB未満）と、その間だけ規則で句読点を打ち、AIをメモリから降ろします。そのような状態が続くと、録音の右下に、設定を「規則」に切り替えるかどうかの確認が1度だけ出ます。</Help>
             {settings.polish?.endpoint && <OllamaGuide endpoint={settings.polish.endpoint} model={settings.punctuation.model} />}
             {nvidiaGpu === false && <p className="detail warning">このPCにはNVIDIAのGPUがないため、AIはCPUで動きます。句読点のたびに数秒かかり、録音が途切れやすくなるため、おすすめしません（「規則」で十分です）。</p>}
-            <p className="detail">AIは「、」「。」だけを補い、文字が変わった答えは使いません。入力が約1〜1.5秒遅くなります。おすすめは gemma3:4b（qwen2.5:7b はより正確で、さらに約0.5秒遅い）。</p>
             {settings.recognition.preset === "accurate" && <p className="detail warning">高精度（large-v3）とPC内のAIを一緒に使うと、GPUのメモリ（6GB）が足りなくなり、認識が止まることがあります{settings.punctuation.model.startsWith("qwen2.5:7b") ? "（qwen2.5:7b は約5GBを使います）" : ""}。句読点は「規則」にするか、認識を標準（turbo）にしてください。</p>}
           </>}
         </section>}
@@ -611,7 +603,7 @@ function App() {
 
       {tab === "dictionary" && <div role="tabpanel" id="page-dictionary" aria-labelledby="tab-dictionary">
         {settings && <section className="panel" aria-labelledby="dictionary-title">
-          <h2 id="dictionary-title">辞書</h2>
+          <Help as="h2" id="dictionary-title" title="辞書">「語」には、正しく入力してほしい表記（固有名詞など）を書きます。認識の手がかりとして使います（目安として合計200文字まで）。「よくある誤認識」には、登録しないと誤って出てしまう書き方を書くと、その語に置き換えます。1つの語にいくつでも登録できます。</Help>
           <DictionaryEditor
             entries={settings.dictionary.entries}
             disabled={settingsBusy}
@@ -627,8 +619,7 @@ function App() {
           />
         </section>}
         {settings && <section className="panel setup-item" aria-labelledby="glossary-title">
-          <h2 id="glossary-title">分野の用語集</h2>
-          <p className="detail">よく話す分野の用語を、「、」か改行で区切って書きます。整形モードのAIには毎回この一覧を伝え、この分野の言葉はこの表記を優先させます。「画面の言葉を手がかりにする」をオンにすると、画面に出ている用語だけを聞き取りのヒントにも使います。</p>
+          <Help as="h2" id="glossary-title" title="分野の用語集">よく話す分野の用語を、「、」か改行で区切って書きます。整形モードのAIには毎回この一覧を伝え、この分野の言葉はこの表記を優先させます。「画面の言葉を手がかりにする」をオンにすると、画面に出ている用語だけを聞き取りのヒントにも使います。</Help>
           <textarea aria-label="分野の用語集" rows={8} maxLength={4000} disabled={settingsBusy}
             value={settings.dictionary.glossary ?? ""}
             onChange={(event) => setSettings({ ...settings, dictionary: { ...settings.dictionary, glossary: event.target.value } })} />
@@ -689,10 +680,10 @@ function App() {
             onCancel={() => void invoke("cancel_cuda_install")}
           />
           {settings && <div className="setup-item">
-            <h3>認識プリセット</h3>
-            <p className="detail">{captureEnabled
+            <Help as="h3" title="認識プリセット"><p>{captureEnabled
               ? "待機中に保存すると、モデルを検査・準備して認識プリセットを切り替えます。準備に時間がかかる場合があります。"
               : "音声入力が無効のため、設定の保存だけを行います。"}</p>
+              <p>高精度（large-v3）は標準より誤りが少なめで、認識に約2倍の時間がかかります（約0.4秒 → 約1.0秒）。</p></Help>
             {engine?.external_override && <p className="detail">開発用のモデル指定が有効です。プリセット変更には指定を解除してアプリを再起動してください。</p>}
             <select
               aria-label="認識プリセット"
@@ -717,20 +708,18 @@ function App() {
               {model.files_present && (model.location === "managed" ? " · アプリ専用保存先" : " · 開発用保存先")}
             </p>)}
             {cloudMode && <p className="detail">「クラウドで認識」の間は、次の2つ（話しながらの認識・録音中の文字）は使いません。</p>}
-            <label>
+            <Help title={<label>
               <input type="checkbox" checked={settings.streaming ?? true} disabled={settingsBusy || cloudMode}
                 onChange={(event) => setSettings({ ...settings, streaming: event.target.checked })} />
               話しながら裏で認識しておく（長く話しても、話し終えてからの待ち時間が増えない）
-            </label>
-            <p className="detail">入力は話し終えたときに1回だけ。不審な点があれば録音全体を処理し直します。</p>
-            <label>
+            </label>}><p>話している間に少しずつ先に認識しておくので、長く話しても、話し終えてから入力されるまでの待ちが増えません。入力は話し終えたときに1回だけ。不審な点があれば録音全体を処理し直します。</p>
+              <p>NVIDIAのGPUがあるPCでは、オンのままがおすすめです。GPUのないPCで標準・高精度のモデルを使うときは、認識が話す速さに追いつかず、待ちが縮まらないうえに、話している間PCの力を使い切って録音が途切れやすくなるため、オフをおすすめします（Parakeet 日本語は、オンのままで構いません）。録音が途切れる・認識がおかしいときに、オフにして変わるかを試す使い方もできます。</p></Help>
+            <Help title={<label>
               <input type="checkbox" checked={settings.live_preview ?? false}
                 disabled={settingsBusy || cloudMode || !(settings.streaming ?? true)}
                 onChange={(event) => setSettings({ ...settings, live_preview: event.target.checked })} />
               話している途中の文字を、録音中の表示に出す（試験中）
-            </label>
-            <p className="detail">話しかけの部分も約1秒ごとに仮に認識して薄い色で表示し、話の切れ目で確定した文字に置き換えます。表示のためだけで、入力される文章は変わりません（句読点・整形は入力時に付きます）。話している間のGPUの負担が増えます。</p>
-            <p className="detail">高精度（large-v3）は標準より誤りが少なめで、認識に約2倍の時間がかかります（約0.4秒 → 約1.0秒）。</p>
+            </label>}>話しかけの部分も約1秒ごとに仮に認識して薄い色で表示し、話の切れ目で確定した文字に置き換えます。表示のためだけで、入力される文章は変わりません（句読点・整形は入力時に付きます）。話している間のGPUの負担が増えます。</Help>
             {settings.recognition.preset === "parakeet-ja" && <p className="detail warning">試験中のモデルです。CPUで動き（GPUは使いません）、画面の言葉による2回目の認識などWhisper向けの工夫は使いません。辞書の手がかりも使いません（置き換えは効きます）。</p>}
             {!installed("accurate") && <div className="alias-row">
               <button type="button" disabled={modelInstalling} onClick={() => installModel("accurate")}>高精度モデルを導入（約3GB）</button>
@@ -771,15 +760,13 @@ function App() {
             <p role="status">音声入力エンジン: {engineLabel}</p>
             {engine.phase === "ready" && <p className="detail">使用中: {presetLabel(engine.active_preset)}</p>}
             {engine.phase !== "ready" && engine.phase !== "loading" && <>
-              <p className="detail">モデルが導入済みなのに利用できない場合や、認識中に問題が起きた後は、エンジンを準備し直すと復旧できることがあります。</p>
-              <button type="button" onClick={() => void invoke("retry_engine")}>認識エンジンを再準備</button>
+              <Help title={<button type="button" onClick={() => void invoke("retry_engine")}>認識エンジンを再準備</button>}>モデルが導入済みなのに利用できない場合や、認識中に問題が起きた後は、エンジンを準備し直すと復旧できることがあります。</Help>
             </>}
           </>}
         </section>
         {lastNotice && <section className="panel" aria-labelledby="last-notice-title">
-          <h2 id="last-notice-title">最後のお知らせ</h2>
+          <Help as="h2" id="last-notice-title" title="最後のお知らせ">画面上部や小画面のお知らせは少し経つと消えます。最後のものをここに残します（アプリ終了で消えます）。</Help>
           <p>{lastNotice}</p>
-          <p className="detail">画面上部や小画面のお知らせは少し経つと消えます。最後のものをここに残します（アプリ終了で消えます）。</p>
         </section>}
         {captureEnabled && <DiagnosticsPanel snapshot={diagnostics} />}
       </div>}

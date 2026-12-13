@@ -16,7 +16,8 @@ const load = (file, localRequire) => {
   return exports;
 };
 const shortcut = load('ShortcutInput.tsx', require);
-const panel = load('PolishPanel.tsx', (name) => (name === './ShortcutInput' ? shortcut : require(name)));
+const help = load('Help.tsx', require);
+const panel = load('PolishPanel.tsx', (name) => (name === './ShortcutInput' ? shortcut : name === './Help' ? help : require(name)));
 const value = { enabled: true, shortcut: 'F9', model: 'gemma3:4b', endpoint: 'http://127.0.0.1:11434', append_original: true };
 const render = (props) => renderToStaticMarkup(React.createElement(panel.PolishPanel, {
   value, disabled: false, clash: false, registered: true, onChange() {}, onCapture() {},
@@ -49,5 +50,22 @@ test('compose mode shows its key, clash and clipboard note', () => {
   assert.match(html, /コピーした文章（返信したいメールなど）を参考にする/);
   assert.match(render({ composeClash: true }), /録音・再入力・整形と同じキーは使えません/);
   const noClipboard = render({ value: { ...value, compose_clipboard: false } });
-  assert.doesNotMatch(noClipboard, /クリップボードの文章（6,000字まで）/);
+  assert.match(html, /コピー中の文章もAIへ一緒に送ります/);
+  assert.doesNotMatch(noClipboard, /コピー中の文章もAIへ一緒に送ります/);
 });
+
+test('explanations are folded behind a button and stay in the page for reading aloud once opened', () => {
+  const html = renderToStaticMarkup(React.createElement(help.Help, null, '説明の文'));
+  assert.match(html, /<button type="button" class="help-toggle" aria-expanded="false" aria-controls="([^"]+)">詳しく ▾<\/button>/);
+  const id = html.match(/aria-controls="([^"]+)"/)[1];
+  assert.match(html, new RegExp(`<div id="${id}" class="detail help-body" hidden="">説明の文</div>`));
+  // What leaves the PC or must be read before sending is not folded.
+  const panelHtml = render({ value: { ...value, provider: 'openai' } });
+  assert.match(panelHtml, /<p class="detail">整えた文は「下書き」として/);
+  assert.match(panelHtml, /<p class="detail">外部のAIを選ぶと/);
+  // With a title, the button sits on the title's line instead of a line of its own.
+  const titled = renderToStaticMarkup(React.createElement(help.Help, { as: 'h3', title: '見出し' }, '説明'));
+  assert.match(titled, /^<h3 class="help-head"><span class="help-title">見出し<\/span><button type="button" class="help-toggle"[^>]*>詳しく ▾<\/button><\/h3><div [^>]*class="detail help-body" hidden="">説明<\/div>$/);
+  assert.match(panelHtml, /<legend class="help-head"><span class="help-title">整形モードで録音するショートカット<\/span><button/);
+});
+

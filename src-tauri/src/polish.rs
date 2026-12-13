@@ -563,25 +563,24 @@ pub fn polish(
     Ok(draft)
 }
 
-const PUNCTUATION_PROMPT: &str =
-    "次の日本語の文に、読みやすくなるよう読点「、」と句点「。」を補ってください。
+/// What the local AI is asked (2026-12-12). Its answer is not typed as it is: only the marks
+/// are taken from it and put into the recognized text (`place_marks`), so a word it rewrote
+/// no longer throws the whole answer away. Worked examples in the request made each answer
+/// about half a second slower without placing marks better (synthetic test, gemma3:4b).
+const PUNCTUATION_PROMPT: &str = "あなたは日本語の書き起こしに句読点を入れる係です。入力は、話した言葉を句読点なしで書き起こした文章です。
+文が終わる位置に句点「。」を、読みやすくなる区切りに読点「、」を入れて、文章をそのまま返してください。
 規則:
-- 文字は一字も変えない・足さない・消さない・並べ替えない。補うのは「、」と「。」だけ。
-- すでにある句読点は、不要なら取り除いてよい。
-- 出力は句読点を補った文だけ。説明は書かない。";
+- 入れるのは「。」と「、」だけ。
+- 文字は一字も変えない・足さない・消さない。漢字やかなも書き換えない。
+- 「です」「ます」「ました」「ください」などで文が終わり、次の文が始まる位置には「。」を入れる。
+- 「〜ですが」「〜ので」「〜して」「〜けど」のように文が続く位置には「。」を入れない。
+- 説明は書かず、句読点を入れた文章だけを出力する。";
 
 /// Waiting longer than this for punctuation costs more than the rules would.
 /// How long a recording waits for the local AI's punctuation at most: after that the text
 /// goes in without it (an unloaded model took up to 10 s, which felt like a hang).
 pub const PUNCTUATION_TIMEOUT: Duration = Duration::from_secs(5);
 const SENTENCE_MARKS: [char; 6] = ['、', '。', '？', '！', '?', '!'];
-
-/// The text without 、/。 (and ？/！), to check that only marks changed.
-fn without_marks(text: &str) -> String {
-    text.chars()
-        .filter(|c| !SENTENCE_MARKS.contains(c) && !c.is_whitespace())
-        .collect()
-}
 
 /// A stretch of at least `min_run` characters without any mark: the case where fast
 /// speech gave Whisper no pause to punctuate on. Shorter texts are left to the rules.
@@ -600,32 +599,147 @@ pub fn needs_punctuation(text: &str, min_run: usize) -> bool {
     false
 }
 
-/// Accept the model's answer only if it keeps every character in order and differs
-/// only in 、/。 (design §9: insert marks, never rewrite words).
-pub fn accept_punctuation(original: &str, answer: &str) -> Result<String, PolishError> {
-    let mut answer = answer.trim().to_owned();
-    for (doubled, single) in [
-        ("、。", "。"),
-        ("。、", "。"),
-        ("、、", "、"),
-        ("。。", "。"),
-    ] {
-        answer = answer.replace(doubled, single);
-    }
-    // A mark the model put before the first word (it continued from the earlier part).
-    if !original.trim_start().starts_with(['、', '。']) {
-        answer = answer
-            .trim_start_matches(['、', '。'])
-            .trim_start()
-            .to_owned();
-    }
+/// Characters no sentence or phrase starts with: a mark the model put before one is not used.
+const NEVER_STARTS: [char; 17] = [
+    'っ', 'ゃ', 'ゅ', 'ょ', 'ぁ', 'ぃ', 'ぅ', 'ぇ', 'ぉ', 'ん', 'ー', 'を', 'ッ', 'ャ', 'ュ', 'ョ',
+    'ン',
+];
+/// The answer must line up with this share of the original's characters to be used.
+const MIN_ALIGNED_PERCENT: usize = 90;
+/// Longer texts are not aligned (the table grows with the square of the length: 8 MB here).
+const MAX_ALIGN_CHARS: usize = 2000;
+
+/// Take only the marks (、/。) from the model's answer and put them into the original text,
+/// which is otherwise kept exactly: every character, and every mark it already has.
+/// - A mark is used only where the characters on both sides of it line up with the
+///   original, so a word the model rewrote nearby does not move it. An answer that lines
+///   up with less than 90% of the original, or adds more than 10%, is refused.
+/// - 。 replaces a 、 the original has at that place; 、 goes only where it has no mark.
+/// - A 。 at the very end is kept only after a polite sentence ending (a part recognized
+///   while speaking may stop mid-sentence); a 、 at the end is not used.
+///
+/// Until 2026-12-12 the answer was typed as it was and refused if any character differed:
+/// gemma3:4b rewrote a character in 10 of 24 synthetic texts, which then got no AI marks.
+/// The model's characters are never used (design §9: insert marks, never rewrite words).
+pub fn place_marks(original: &str, answer: &str) -> Result<String, PolishError> {
+    let answer = answer.trim();
     if answer.is_empty() {
         return Err(PolishError::Empty);
     }
-    if without_marks(&answer) != without_marks(original) {
+    let is_mark = |c: char| SENTENCE_MARKS.contains(&c) || c.is_whitespace();
+    let source: Vec<char> = original.chars().collect();
+    let bare: Vec<char> = source.iter().copied().filter(|&c| !is_mark(c)).collect();
+    // The answer's characters, and after how many of them it put each 。 and 、.
+    let mut said: Vec<char> = Vec::new();
+    let (mut stops, mut commas) = (Vec::new(), Vec::new());
+    for c in answer.chars() {
+        match c {
+            '。' => stops.push(said.len()),
+            '、' => commas.push(said.len()),
+            c if !is_mark(c) => said.push(c),
+            _ => {}
+        }
+    }
+    if bare.is_empty() || bare.len() > MAX_ALIGN_CHARS || said.len() > MAX_ALIGN_CHARS {
         return Err(PolishError::Changed);
     }
-    Ok(answer)
+    let pairs = align(&said, &bare);
+    let lined_up = pairs.iter().flatten().count();
+    if lined_up * 100 < bare.len() * MIN_ALIGNED_PERCENT
+        || (said.len() - lined_up) * 100 > bare.len() * (100 - MIN_ALIGNED_PERCENT)
+    {
+        return Err(PolishError::Changed);
+    }
+    // A mark after `k` of the answer's characters, as "after this many of the original's".
+    let place = |k: usize| -> Option<usize> {
+        let end = pairs[k.checked_sub(1)?]? + 1;
+        let next_lines_up = if k == said.len() {
+            end == bare.len()
+        } else {
+            pairs[k] == Some(end)
+        };
+        next_lines_up.then_some(end)
+    };
+    let ends: Vec<usize> = stops
+        .iter()
+        .filter_map(|&k| place(k))
+        .filter(|&end| match bare.get(end) {
+            None => crate::postprocess::ends_politely(&bare),
+            Some(next) => !NEVER_STARTS.contains(next),
+        })
+        .collect();
+    let pauses: Vec<usize> = commas
+        .iter()
+        .filter_map(|&k| place(k))
+        .filter(|end| {
+            bare.get(*end)
+                .is_some_and(|next| !NEVER_STARTS.contains(next))
+        })
+        .filter(|end| !ends.contains(end))
+        .collect();
+    let mut out = String::with_capacity(original.len() + (ends.len() + pauses.len()) * 3);
+    let (mut count, mut index) = (0, 0);
+    while index < source.len() {
+        let c = source[index];
+        out.push(c);
+        index += 1;
+        if is_mark(c) {
+            continue;
+        }
+        count += 1;
+        let stop = ends.contains(&count);
+        if !stop && !pauses.contains(&count) {
+            continue;
+        }
+        // The marks (and spaces) the original has here, up to its next character.
+        let mut gap: Vec<char> = Vec::new();
+        while index < source.len() && is_mark(source[index]) {
+            gap.push(source[index]);
+            index += 1;
+        }
+        let has_mark = gap.iter().any(|m| SENTENCE_MARKS.contains(m));
+        if stop && !gap.iter().any(|m| SENTENCE_MARKS[1..].contains(m)) {
+            match gap.iter().position(|&m| m == '、') {
+                Some(comma) => gap[comma] = '。',
+                None => out.push('。'),
+            }
+        } else if !stop && !has_mark {
+            out.push('、');
+        }
+        out.extend(gap);
+    }
+    Ok(out)
+}
+
+/// Line up two character sequences (longest common subsequence): for each character of
+/// `said`, the index of the `bare` character it matches, if any.
+fn align(said: &[char], bare: &[char]) -> Vec<Option<usize>> {
+    let (n, m) = (said.len(), bare.len());
+    let mut table = vec![0_u16; (n + 1) * (m + 1)];
+    let at = |i: usize, j: usize| i * (m + 1) + j;
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            table[at(i, j)] = if said[i] == bare[j] {
+                table[at(i + 1, j + 1)] + 1
+            } else {
+                table[at(i + 1, j)].max(table[at(i, j + 1)])
+            };
+        }
+    }
+    let mut pairs = vec![None; n];
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if said[i] == bare[j] {
+            pairs[i] = Some(j);
+            i += 1;
+            j += 1;
+        } else if table[at(i + 1, j)] >= table[at(i, j + 1)] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    pairs
 }
 
 /// Ask the local model to place 、/。 in a transcript. Blocking.
@@ -639,6 +753,9 @@ pub fn punctuate(
     let mut options = model_options();
     // The answer is the same text plus marks; a longer one is a runaway.
     options["num_predict"] = serde_json::json!(text.chars().count() * 2 + 32);
+    // Where a sentence ends is not a matter of taste (the context size is unchanged, so
+    // the loaded model is not reloaded).
+    options["temperature"] = serde_json::json!(0);
     let body = serde_json::json!({
         "model": model,
         "messages": [
@@ -657,7 +774,7 @@ pub fn punctuate(
     let content = value["message"]["content"]
         .as_str()
         .ok_or(PolishError::BadResponse)?;
-    accept_punctuation(text, &cleanup(content))
+    place_marks(text, &cleanup(content))
 }
 
 /// Load the model while the user is still speaking, so the draft comes back quickly.
@@ -936,44 +1053,84 @@ Content-Length: {}
     }
 
     #[test]
-    fn only_marks_may_change_in_a_punctuation_answer() {
+    fn only_the_models_marks_are_taken_and_the_words_stay_the_originals() {
         let original = "明日の会議は四時からなので田中さんに伝えてください";
         assert_eq!(
-            accept_punctuation(
+            place_marks(
                 original,
                 "明日の会議は四時からなので、田中さんに伝えてください。"
             ),
             Ok("明日の会議は四時からなので、田中さんに伝えてください。".to_owned())
         );
-        // A rewritten number or an added particle is refused.
+        // A rewritten number no longer throws the answer away: its marks are used, its
+        // characters are not.
         assert_eq!(
-            accept_punctuation(
+            place_marks(
                 original,
                 "明日の会議は4時からなので、田中さんに伝えてください。"
             ),
+            Ok("明日の会議は四時からなので、田中さんに伝えてください。".to_owned())
+        );
+        // A mark right next to a rewritten character is not used: where it belongs is unsure.
+        assert_eq!(
+            place_marks("会議は四時ですそれから", "会議は4。時です。それから"),
+            Ok("会議は四時です。それから".to_owned())
+        );
+        // An answer that lines up with less than 90% of the original is refused.
+        assert_eq!(
+            place_marks(original, "会議は四時から。伝えてください。"),
             Err(PolishError::Changed)
         );
         assert_eq!(
-            accept_punctuation(
-                original,
-                "明日の会議は四時からなので、田中さんにも伝えてください。"
+            place_marks(
+                "今日は晴れです",
+                "今日は晴れていて、とても気持ちのいい一日になりそうです。"
             ),
             Err(PolishError::Changed)
         );
-        // Doubled marks from the model are tidied before the check.
+        assert_eq!(place_marks("x", "  "), Err(PolishError::Empty));
+    }
+
+    #[test]
+    fn a_full_stop_replaces_the_originals_comma_and_existing_marks_stay() {
+        // 。 takes the place of 、; 、 goes only where the original has no mark; the
+        // original's own marks and spaces stay even when the model dropped them.
         assert_eq!(
-            accept_punctuation("助かります", "助かります、。"),
-            Ok("助かります。".to_owned())
+            place_marks(
+                "会議は三時からです、場所は二階ですが資料は各自で",
+                "会議は三時からです。場所は二階ですが、資料は各自で"
+            ),
+            Ok("会議は三時からです。場所は二階ですが、資料は各自で".to_owned())
         );
-        assert_eq!(accept_punctuation("x", "  "), Err(PolishError::Empty));
-        // A mark put before the first word is dropped (it led many inputs with 。).
         assert_eq!(
-            accept_punctuation("今日は晴れです", "。今日は晴れです。"),
+            place_marks("はい、分かりました？ では", "はい分かりました。では"),
+            Ok("はい、分かりました？ では".to_owned())
+        );
+    }
+
+    #[test]
+    fn marks_at_the_edges_are_used_only_where_they_can_stand() {
+        // Nothing before the first character; a 。 at the end only after a polite ending
+        // (a part recognized while speaking may stop mid-sentence); no 、 at the end.
+        assert_eq!(
+            place_marks("今日は晴れです", "。今日は晴れです。"),
             Ok("今日は晴れです。".to_owned())
         );
         assert_eq!(
-            accept_punctuation("今日は晴れです", "、。今日は、晴れです"),
-            Ok("今日は、晴れです".to_owned())
+            place_marks(
+                "資料を送りますので確認して",
+                "資料を送りますので、確認して。"
+            ),
+            Ok("資料を送りますので、確認して".to_owned())
+        );
+        assert_eq!(
+            place_marks("資料を送ります", "資料を送ります、"),
+            Ok("資料を送ります".to_owned())
+        );
+        // No mark before a character no phrase starts with.
+        assert_eq!(
+            place_marks("行ってきますっていう", "行ってきます。っていう"),
+            Ok("行ってきますっていう".to_owned())
         );
     }
 

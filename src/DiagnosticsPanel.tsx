@@ -22,6 +22,7 @@ import type { SendMarks } from "./shared/bindings/SendMarks";
 import type { SlowRecord } from "./shared/bindings/SlowRecord";
 import type { Step } from "./shared/bindings/Step";
 import type { Timings } from "./shared/bindings/Timings";
+import { Help } from "./Help";
 
 // The diagnostics' types come from the Rust side (ts-rs, `cargo test export_bindings`); each
 // label list covers every code, so a new one cannot be shown without a label.
@@ -308,9 +309,8 @@ function MemoryApps() {
     }
   };
   return <div className="diagnostic-summary">
-    <p>メモリを多く使っているアプリ</p>
-    <p className="detail">メモリの空きが少ないと、認識が遅くなったり録音が途切れたりします。使っていない大きなアプリを閉じると改善することがあります。</p>
-    <p className="detail">数字は各アプリが確保しているメモリ（同じアプリの複数の処理は合計）で、閉じたときに空く量とは限りません。調べられないアプリは含みません。</p>
+    <Help as="p" title="メモリを多く使っているアプリ"><p>メモリの空きが少ないと、認識が遅くなったり録音が途切れたりします。使っていない大きなアプリを閉じると改善することがあります。</p>
+    <p>数字は各アプリが確保しているメモリ（同じアプリの複数の処理は合計）で、閉じたときに空く量とは限りません。調べられないアプリは含みません。</p></Help>
     <button type="button" onClick={() => void look()} disabled={busy}>{busy ? "調べています…" : "今の状態を調べる"}</button>
     {apps && (apps.length
       ? <ol className="memory-apps">{apps.map((app) => <li key={app.name}>{app.name} · {(app.mb / 1024).toFixed(1)} GB</li>)}</ol>
@@ -344,11 +344,11 @@ export function DiagnosticsPanel({ snapshot }: { snapshot: DiagnosticsSnapshot |
     <summary><span>速度・エラー診断</span><CopyDiagnostics snapshot={snapshot} /></summary>
     {/* Scrolls inside its own box, so opening it does not lengthen the window. */}
     <div className="diagnostics-body">
-    <p className="detail">処理時間・エラー・件数の数字だけを記録します（音声・認識本文は含みません）。最近のエラーと遅かった回（各5件まで）と音切れの集計は、起動し直しても残ります。そのほかはアプリ終了時に消えます。</p>
+    <Help as="p" className="detail" title="処理時間・エラー・件数の数字だけを記録します（音声・認識本文は含みません）。">最近のエラーと遅かった回（各5件まで）と音切れの集計は、起動し直しても残ります。そのほかはアプリ終了時に消えます。</Help>
     {snapshot?.history_problem && <p className="detail" role="status">{historyProblemLabels[snapshot.history_problem]}</p>}
     {snapshot?.summary && <SummaryView summary={snapshot.summary} />}
     {failure && <div className="diagnostic-error" role="status">
-      <p>最後のエラー · 試行 {failure.attempt}: {stageLabels[failure.stage] ?? failure.stage}</p>
+      <Help as="p" title={<>最後のエラー · 試行 {failure.attempt}: {stageLabels[failure.stage] ?? failure.stage}</>}>その後に成功しても、この診断は残ります。</Help>
       <p><code>{failure.code}{failure.backend_kind ? ` / ${failure.backend_kind}` : ""}</code></p>
       {failure.fault_position && <p className="detail">
         発生位置: 録音開始から {(failure.fault_position.audio_ms / 1000).toFixed(2)} 秒（{failure.fault_position.callback === 0 ? "音声が届く前" : `${failure.fault_position.callback} 回目の音声受信の後`}）
@@ -358,7 +358,6 @@ export function DiagnosticsPanel({ snapshot }: { snapshot: DiagnosticsSnapshot |
         そのときのメモリ: 使用率 {failure.memory.load_percent}% · 空き {(failure.memory.available_mb / 1024).toFixed(1)} GB · 仮想メモリの使用 {failure.memory.commit_percent}%
         {(failure.memory.load_percent >= 90 || failure.memory.commit_percent >= 90) && "（メモリ不足の可能性が高い）"}</p>}
       {failure.gpu && <p className="detail">そのときのGPUメモリ: {gpuLine(failure.gpu)}</p>}
-      <p className="detail">その後に成功しても、この診断は残ります。</p>
     </div>}
     {snapshot?.recent_errors?.length ? <div className="diagnostic-summary">
       <p>最近のエラー（新しい順・5件まで）</p>
@@ -369,13 +368,11 @@ export function DiagnosticsPanel({ snapshot }: { snapshot: DiagnosticsSnapshot |
       {snapshot.recent_slow.map((record) => <p className="detail" key={`${record.at}-${record.attempt}`}>{slowLine(record)}</p>)}
     </div> : null}
     {snapshot?.gaps && snapshot.gaps.since > 0 ? <div className="diagnostic-summary">
-      <p>音切れの集計（{when(snapshot.gaps.since)} から）</p>
+      <Help as="p" title={<>音切れの集計（{when(snapshot.gaps.since)} から）</>}>メモリの使用率が高いときほど音切れが多ければ、メモリ不足が原因と考えられます。</Help>
       {gapLines(snapshot.gaps).map((line) => <p className="detail" key={line}>{line}</p>)}
-      <p className="detail">メモリの使用率が高いときほど音切れが多ければ、メモリ不足が原因と考えられます。</p>
     </div> : null}
     {escapeLine(snapshot?.escape) && <div className="diagnostic-summary">
-      <p className="detail">{escapeLine(snapshot?.escape)}</p>
-      <p className="detail">入力はそのまま行っています。Escが入力先のアプリで効かないときの手がかりです。</p>
+      <Help as="p" className="detail" title={escapeLine(snapshot?.escape)}>入力はそのまま行っています。Escが入力先のアプリで効かないときの手がかりです。</Help>
     </div>}
     <MemoryApps />
     {empty && empty.attempt !== latest?.attempt && <div className="diagnostic-error" role="status">
@@ -417,14 +414,13 @@ export function DiagnosticsPanel({ snapshot }: { snapshot: DiagnosticsSnapshot |
         外部AI · {service(draft.service)} {draft.model}{draft.fallback ? "（遅いため頼み直し）" : ""}: {draft.ok ? seconds(draft.ms) : `失敗（${seconds(draft.ms)}）`}</p>)}
       {latest.recognition_path && !isParakeet(latest.model) && <p className="detail">処理方式: {pathLabels[latest.recognition_path]}
         {latest.fallback_reason && `（理由: ${reasonLabels[latest.fallback_reason]}）`}</p>}
-      <p className="diagnostic-total">停止要求から処理完了まで: <strong>{seconds(latest.timings.stop_to_complete_ms)}</strong></p>
+      <Help as="p" className="diagnostic-total" title={<>停止要求から処理完了まで: <strong>{seconds(latest.timings.stop_to_complete_ms)}</strong></>}>認識の内訳は重複するため、全行を足しても合計にはなりません。自動停止では停止処理の開始から測定します。取消・失敗の途中工程は未計測になる場合があります。画面描画や入力先での文字挿入完了は測定していません。</Help>
       <table><thead><tr><th scope="col">工程</th><th scope="col">時間</th></tr></thead>
         <tbody>{rows.filter(([key]) => key !== "retry_ms" || latest.timings.retry_ms != null).map(([key, label]) => <tr key={key}><th scope="row">{label}</th><td>{seconds(latest.timings[key])}</td></tr>)}</tbody>
       </table>
       {latest.startup_xruns != null && latest.startup_xruns > 0
         && <p className="detail">開始時の音声欠落通知（Xrun）: {latest.startup_xruns} 回。実際の欠落量は未確認です。</p>}
       {latest.capture_callbacks != null && <p className="detail">音声コールバック: {latest.capture_callbacks} 回 · 取得フレーム: {latest.input_frames ?? "未計測"}</p>}
-      <p className="detail">認識の内訳は重複するため、全行を足しても合計にはなりません。自動停止では停止処理の開始から測定します。取消・失敗の途中工程は未計測になる場合があります。画面描画や入力先での文字挿入完了は測定していません。</p>
     </> : <p>まだ処理時間の記録はありません。</p>}
     </div>
   </details>;

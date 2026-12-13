@@ -6,13 +6,19 @@ const path = require('node:path');
 const ts = require('typescript');
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
+// The folded explanations (Help.tsx), compiled the same way.
+const help = {};
+new Function('require', 'exports', ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/Help.tsx'), 'utf8'), {
+  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
+}).outputText)(require, help);
+const withHelp = (name) => (name === './Help' ? help : require(name));
 const filename = path.join(__dirname, '../src/DiagnosticsPanel.tsx');
 const compiled = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
   compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
 }).outputText;
 const component = {};
 // The only evaluated input is the checked-in component, never diagnostic data.
-new Function('require', 'exports', compiled)(require, component);
+new Function('require', 'exports', compiled)(withHelp, component);
 const render = (snapshot) => renderToStaticMarkup(React.createElement(component.DiagnosticsPanel, { snapshot }));
 const latest = {
   attempt: 2, model: 'standard', outcome: 'sent_unverified',

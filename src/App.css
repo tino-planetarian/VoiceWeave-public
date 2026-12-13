@@ -119,6 +119,22 @@ button.primary:disabled { background: transparent; border-color: #7993dc; }
 .panel > label { display: block; margin: 10px 0 2px; }
 .panel > label > select { display: block; margin-top: 4px; }
 .panel > label + .detail, .panel > .detail { margin-top: 2px; }
+/* Supplementary explanations, folded until "詳しく" is pressed (Help.tsx). */
+.help { margin-top: 1px; }
+.help-toggle { padding: 0 6px; margin-left: -6px; border: none; border-radius: 6px; color: #8c9cba; font-size: 12px; line-height: 1.7; }
+.help-toggle:hover:not(:disabled) { background: #24324d; color: #c0cce2; }
+.help-toggle:focus-visible { outline: 2px solid #bbccff; outline-offset: 1px; }
+.panel .help-body { margin: 2px 0 6px; padding-left: 8px; border-left: 2px solid #344362; }
+/* A title with its 「詳しく」 button on the same line. */
+/* The button follows the title's last word, so a long title that wraps keeps it on its line. */
+.help-head > .help-toggle { margin-left: 4px; white-space: nowrap; vertical-align: baseline; }
+.help-head > .help-title > label { display: inline; margin: 0; }
+.panel > .help-head:not(h2):not(h3):not(p), .setup-item > .help-head:not(h2):not(h3):not(p) { margin: 10px 0 2px; }
+.shortcut-fields > .help-head:not(legend) { margin: 6px 0; color: #c0cce2; }
+legend.help-head { padding: 0 4px; }
+.panel > .field-select { display: block; margin-top: 4px; }
+.panel .help-body p { color: inherit; }
+.panel .help-body p + p { margin-top: 4px; }
 
 .dictionary-suggestions ul { list-style: none; padding: 0; margin: 0.5rem 0 0; }
 .dictionary-suggestions li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding: 0.25rem 0; }
