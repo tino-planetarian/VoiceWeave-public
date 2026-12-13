@@ -3,6 +3,9 @@
 //! is what one recognized stretch gave; with a model, a part with a long unmarked run gets
 //! the local AI's punctuation first, as in the app. Then the rule punctuation, tidying and
 //! paragraphs run on the joined text. Prints one JSON line per input. Nothing is stored.
+//! "app:<model>": as the app does since 2026-12-13 (polish::punctuate_with_model once on
+//! the joined text). "<model>": the earlier per-part AI. "judge:<model>": no per-part AI; after the rules, the model is asked once, on the whole
+//! text, which candidate places end a sentence (polish::judge_sentence_ends).
 use std::io::{BufRead, Write};
 use std::time::{Duration, Instant};
 use voiceweave_lib::{polish, postprocess};
@@ -17,9 +20,34 @@ fn main() {
     for line in stdin.lock().lines() {
         let line = line.expect("utf-8 input");
         let input: serde_json::Value = serde_json::from_str(&line).expect("json input");
-        let model = input["model"].as_str();
+        let (judge, model) = match input["model"].as_str() {
+            Some(name) if name.starts_with("app:") => (Some(&name[4..]), Some("app")),
+            Some(name) if name.starts_with("judge:") => (Some(&name[6..]), None),
+            other => (None, other),
+        };
         let mut joined = String::new();
         let (mut asked, mut accepted, mut ms) = (0, 0, 0_u128);
+        if let (Some(name), Some("app")) = (judge, model) {
+            // As the app does now: once on the joined text after the recording.
+            let parts: Vec<&str> = input["parts"]
+                .as_array()
+                .expect("parts")
+                .iter()
+                .map(|p| p.as_str().expect("part"))
+                .collect();
+            let started = Instant::now();
+            let (text, calls, _) =
+                polish::punctuate_with_model(ENDPOINT, name, &parts.concat(), RUN);
+            let ms = started.elapsed().as_millis();
+            let text = postprocess::punctuate(&text).text;
+            let text = postprocess::close_final(&postprocess::tidy_marks(&text));
+            let (text, breaks) = postprocess::paragraphs(&text);
+            let result = serde_json::json!({
+                "text": text, "breaks": breaks, "asked": calls.asked, "accepted": calls.used, "ai_ms": ms,
+            });
+            writeln!(out, "{result}").expect("write");
+            continue;
+        }
         for part in input["parts"].as_array().expect("parts") {
             let part = part.as_str().expect("part text");
             match model.filter(|_| polish::needs_punctuation(part, RUN)) {
@@ -40,7 +68,18 @@ fn main() {
                 None => joined.push_str(part),
             }
         }
-        let text = postprocess::punctuate(&joined).text;
+        let mut text = postprocess::punctuate(&joined).text;
+        if let Some(model) = judge {
+            asked += 1;
+            let started = Instant::now();
+            let answer =
+                polish::judge_sentence_ends(ENDPOINT, model, &text, Duration::from_secs(60));
+            ms += started.elapsed().as_millis();
+            if let Ok(answer) = answer {
+                accepted += 1;
+                text = answer;
+            }
+        }
         let text = postprocess::close_final(&postprocess::tidy_marks(&text));
         let (text, breaks) = postprocess::paragraphs(&text);
         let result = serde_json::json!({

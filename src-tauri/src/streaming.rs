@@ -6,8 +6,6 @@
 //! no longer grows with the length of the recording. Nothing is shown or delivered until
 //! stop; any failure or doubt makes the whole recording go through the usual path.
 use crate::audio::{resample_mono, AudioTap};
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
 
 /// Send a part only once this much audio is waiting (minimum part plus the pause the
 /// worker needs to hear finish), so most requests find a cut.
@@ -25,10 +23,6 @@ pub struct StreamState {
     /// Frames of `raw` already recognized.
     committed: usize,
     texts: Vec<String>,
-    /// Local-AI punctuation of each part, started in the background when the part was
-    /// recognized (None: not needed or not chosen). Its answer replaces the part's text
-    /// only if it arrives in time; otherwise the text stays as recognized.
-    punctuation: Vec<Option<JoinHandle<Option<String>>>>,
     /// Set on any failure: the recording then goes the usual way.
     pub failed: bool,
     /// Why recognition while speaking was given up (a fixed code, never text).
@@ -48,7 +42,6 @@ impl StreamState {
             raw: Vec::new(),
             committed: 0,
             texts: Vec::new(),
-            punctuation: Vec::new(),
             failed: false,
             failure: None,
             rescued: 0,
@@ -64,7 +57,6 @@ impl StreamState {
             raw,
             committed: 0,
             texts: Vec::new(),
-            punctuation: Vec::new(),
             failed: false,
             failure: None,
             rescued: 0,
@@ -104,59 +96,11 @@ impl StreamState {
         let frames = (cut as u64 * u64::from(self.rate) / 16_000) as usize;
         self.committed = (self.committed + frames).min(self.raw.len());
         self.texts.push(text);
-        self.punctuation.push(None);
     }
 
     /// The text of the part recognized last.
     pub fn last_text(&self) -> Option<&str> {
         self.texts.last().map(String::as_str)
-    }
-
-    /// Whether a part's punctuation is still running. The GPU (6 GB) cannot run the
-    /// recognizer and the local model side by side without slowing both down badly or
-    /// running out of memory, so the next part waits until it is done.
-    pub fn punctuation_busy(&self) -> bool {
-        self.punctuation
-            .iter()
-            .flatten()
-            .any(|handle| !handle.is_finished())
-    }
-
-    /// Punctuate the part recognized last in the background with `job`.
-    pub fn punctuate_last(&mut self, job: JoinHandle<Option<String>>) {
-        if let Some(slot) = self.punctuation.last_mut() {
-            *slot = Some(job);
-        }
-    }
-
-    /// The text so far, with each part's punctuation where it finished by `deadline`.
-    /// Returns the text and how many parts were punctuated.
-    pub async fn finished_text(&mut self, deadline: Instant) -> (String, usize) {
-        let mut text = String::new();
-        let mut punctuated = 0;
-        for (part, job) in self.texts.iter().zip(self.punctuation.iter_mut()) {
-            if let Some(handle) = job.as_ref() {
-                while !handle.is_finished() && Instant::now() < deadline {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-            }
-            // A job still running is left to finish on its own; its answer is unused.
-            let answer = match job.take() {
-                Some(handle) if handle.is_finished() => handle.join().ok().flatten(),
-                other => {
-                    *job = other;
-                    None
-                }
-            };
-            match answer {
-                Some(answer) => {
-                    punctuated += 1;
-                    text.push_str(&answer);
-                }
-                None => text.push_str(part),
-            }
-        }
-        (text, punctuated)
     }
 
     pub fn parts(&self) -> usize {
@@ -208,26 +152,6 @@ mod tests {
         assert_eq!(state.pending_seconds(), 0.0);
         state.failed = true;
         assert!(!state.usable());
-    }
-
-    #[tokio::test]
-    async fn punctuation_answers_replace_parts_only_when_they_arrive_in_time() {
-        let mut state = StreamState::from_samples(16_000, vec![0.0; 16_000 * 12]);
-        state.commit(16_000 * 4, "一つ目の文二つ目の文".into());
-        state.punctuate_last(std::thread::spawn(|| Some("一つ目の文。二つ目の文".into())));
-        state.commit(16_000 * 4, "三つ目".into());
-        state.commit(16_000 * 4, "四つ目の文".into());
-        // A failed answer and a late one both keep the recognized text.
-        state.punctuate_last(std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_millis(400));
-            Some("遅すぎた答え".into())
-        }));
-        let deadline = Instant::now() + Duration::from_millis(100);
-        assert!(state.punctuation_busy());
-        let (text, punctuated) = state.finished_text(deadline).await;
-        assert_eq!(text, "一つ目の文。二つ目の文三つ目四つ目の文");
-        assert_eq!(punctuated, 1);
-        assert_eq!(state.last_text(), Some("四つ目の文"));
     }
 
     #[test]

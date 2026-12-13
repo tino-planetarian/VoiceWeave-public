@@ -749,6 +749,33 @@ pub fn punctuate(
     text: &str,
     timeout: Duration,
 ) -> Result<String, PolishError> {
+    punctuate_timed(endpoint, model, text, timeout, &mut None)
+}
+
+/// Send a chat request; the answer and the time Ollama spent loading the model for it.
+fn chat(
+    address: SocketAddr,
+    body: &str,
+    timeout: Duration,
+) -> Result<(String, Option<u64>), PolishError> {
+    let body = exchange(address, "POST", "/api/chat", Some(body), timeout)?;
+    let value: serde_json::Value =
+        serde_json::from_slice(&body).map_err(|_| PolishError::BadResponse)?;
+    let content = value["message"]["content"]
+        .as_str()
+        .ok_or(PolishError::BadResponse)?;
+    let load_ms = value["load_duration"].as_u64().map(|ns| ns / 1_000_000);
+    Ok((content.to_owned(), load_ms))
+}
+
+/// punctuate(), also giving the model's loading time.
+fn punctuate_timed(
+    endpoint: &str,
+    model: &str,
+    text: &str,
+    timeout: Duration,
+    load_ms: &mut Option<u64>,
+) -> Result<String, PolishError> {
     let address = loopback_endpoint(endpoint)?;
     let mut options = model_options();
     // The answer is the same text plus marks; a longer one is a runaway.
@@ -768,13 +795,248 @@ pub fn punctuate(
         "options": options,
     })
     .to_string();
-    let body = exchange(address, "POST", "/api/chat", Some(&body), timeout)?;
-    let value: serde_json::Value =
-        serde_json::from_slice(&body).map_err(|_| PolishError::BadResponse)?;
-    let content = value["message"]["content"]
-        .as_str()
-        .ok_or(PolishError::BadResponse)?;
-    place_marks(text, &cleanup(content))
+    let (content, load) = chat(address, &body, timeout)?;
+    *load_ms = Some(load_ms.unwrap_or(0) + load.unwrap_or(0));
+    place_marks(text, &cleanup(&content))
+}
+
+/// Asks the model only where a sentence may end (2026-12-13, step 2 of the punctuation
+/// work): small models answer a yes/no per place better and faster than they rewrite a
+/// whole text, and the answer is a short list of numbers.
+const SENTENCE_END_PROMPT: &str = "あなたは日本語の書き起こしの文の切れ目を判断する係です。文章の中の [1] [2] のような番号は、文が終わるかもしれない「、」です。
+それぞれの番号の「、」で文が終わる（「。」にするのが自然な）ときだけ、その番号を ends に入れてください。
+- 文が続く場所（「〜ですが」「〜ので」「〜して」「〜けど」の後、言葉の途中など）は入れない。
+- 迷ったら入れない。
+JSONだけで答えてください。";
+
+/// At most this many places are asked about at once.
+const MAX_CANDIDATES: usize = 60;
+
+/// Where a sentence may end in `chars`: a 、 after a plain ending (…た、…だ、…る、), which
+/// may be a 。 the recognizer wrote as a pause (the rules already close polite endings, and
+/// spaces have become 、). Returns the index of each such 、.
+///
+/// Places without any mark (…読んだ本が) were tried as well and dropped: the model then
+/// cut noun phrases (読んだ。本が), 3 of 10 of its 。 wrong (2026-12-13, casual set).
+pub fn sentence_end_candidates(chars: &[char]) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut sentence_start = 0;
+    for (index, &c) in chars.iter().enumerate() {
+        match c {
+            '。' | '？' | '！' | '?' | '!' | '\n' => sentence_start = index + 1,
+            // After …ので、…ですが、…て、 the model said "ends" far too often (dev set:
+            // precision 0.67), so only a comma after a plain ending is asked about.
+            '、' if comma_may_end(&chars[sentence_start..index]) => {
+                out.push(index);
+                sentence_start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    out.truncate(MAX_CANDIDATES);
+    out
+}
+
+/// Whether the words before a comma may end a sentence: a plain ending (た だ る ね よ ん
+/// う), but not a connective or an opener (…たら …ので …ただ …また).
+fn comma_may_end(before: &[char]) -> bool {
+    const ENDS: [char; 7] = ['た', 'だ', 'る', 'ね', 'よ', 'ん', 'う'];
+    const NOT: [&str; 6] = ["たら", "ので", "ただ", "また", "あと", "まだ"];
+    let Some(last) = before.last() else {
+        return false;
+    };
+    before.len() >= 4
+        && ENDS.contains(last)
+        && !NOT.iter().any(|word| {
+            let word: Vec<char> = word.chars().collect();
+            before.ends_with(&word)
+        })
+}
+
+/// The text with each candidate comma numbered, for the model: …雨だった、[1]駅まで…
+fn numbered(chars: &[char], candidates: &[usize]) -> String {
+    let mut out = String::with_capacity(chars.len() * 3 + candidates.len() * 5);
+    for (index, &c) in chars.iter().enumerate() {
+        out.push(c);
+        if let Some(number) = candidates.iter().position(|&k| k == index) {
+            out.push_str(&format!("[{}]", number + 1));
+        }
+    }
+    out
+}
+
+/// Turn the candidate commas the model chose into 。. Nothing else changes; a 。 never goes
+/// before a character no sentence starts with.
+pub fn apply_sentence_ends(chars: &[char], candidates: &[usize], ends: &[usize]) -> String {
+    let chosen: Vec<usize> = ends
+        .iter()
+        .filter_map(|&number| candidates.get(number.checked_sub(1)?).copied())
+        .collect();
+    chars
+        .iter()
+        .enumerate()
+        .map(|(index, &c)| {
+            let can_start = chars
+                .get(index + 1)
+                .is_some_and(|next| !NEVER_STARTS.contains(next));
+            if c == '、' && chosen.contains(&index) && can_start {
+                '。'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// Ask the local model where sentences end among the candidates, and close them.
+/// Ok(text unchanged) when there is nothing to ask.
+pub fn judge_sentence_ends(
+    endpoint: &str,
+    model: &str,
+    text: &str,
+    timeout: Duration,
+) -> Result<String, PolishError> {
+    judge_sentence_ends_timed(endpoint, model, text, timeout, &mut None)
+}
+
+/// judge_sentence_ends(), also giving the model's loading time.
+fn judge_sentence_ends_timed(
+    endpoint: &str,
+    model: &str,
+    text: &str,
+    timeout: Duration,
+    load_ms: &mut Option<u64>,
+) -> Result<String, PolishError> {
+    let chars: Vec<char> = text.chars().collect();
+    let candidates = sentence_end_candidates(&chars);
+    if candidates.is_empty() {
+        return Ok(text.to_owned());
+    }
+    let address = loopback_endpoint(endpoint)?;
+    let mut options = model_options();
+    options["num_predict"] = serde_json::json!(candidates.len() * 4 + 24);
+    options["temperature"] = serde_json::json!(0);
+    let body = serde_json::json!({
+        "model": model,
+        "messages": [
+            {"role": "system", "content": SENTENCE_END_PROMPT},
+            {"role": "user", "content": numbered(&chars, &candidates)},
+        ],
+        "stream": false,
+        "think": false,
+        "keep_alive": KEEP_ALIVE,
+        "format": {
+            "type": "object",
+            "properties": {"ends": {"type": "array", "items": {"type": "integer"}}},
+            "required": ["ends"],
+        },
+        "options": options,
+    })
+    .to_string();
+    let (content, load) = chat(address, &body, timeout)?;
+    *load_ms = load;
+    let answer: serde_json::Value =
+        serde_json::from_str(content.trim()).map_err(|_| PolishError::BadResponse)?;
+    let ends: Vec<usize> = answer["ends"]
+        .as_array()
+        .ok_or(PolishError::BadResponse)?
+        .iter()
+        .filter_map(|n| n.as_u64().map(|n| n as usize))
+        .collect();
+    Ok(apply_sentence_ends(&chars, &candidates, &ends))
+}
+
+/// Time allowed for the judging of the candidate commas: the answer is a few numbers.
+pub const JUDGE_TIMEOUT: Duration = Duration::from_secs(3);
+/// All the rewriting of unmarked stretches together gets this long; the stretches left
+/// after it keep the rule punctuation.
+const REWRITE_BUDGET: Duration = PUNCTUATION_TIMEOUT;
+
+/// Stretches (char ranges) of at least `min_run` characters without any mark.
+fn unmarked_runs(chars: &[char], min_run: usize) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for index in 0..=chars.len() {
+        let mark = chars
+            .get(index)
+            .is_none_or(|c| SENTENCE_MARKS.contains(c) || *c == '\n');
+        if mark {
+            if index - start >= min_run {
+                out.push(start..index);
+            }
+            start = index + 1;
+        }
+    }
+    out
+}
+
+/// The local-AI punctuation of a finished transcript (2026-12-13, step 2): the rules
+/// first; the model rewrites only stretches still without any mark (where it reads the
+/// words best), and the rules run again; then the model judges which commas after a plain
+/// ending end a sentence. Runs once after the recording, so recognition while speaking
+/// never waits for it. Each request is counted; any failure keeps the text as it was.
+pub fn punctuate_with_model(
+    endpoint: &str,
+    model: &str,
+    text: &str,
+    min_run: usize,
+) -> (
+    String,
+    crate::diagnostics::PunctuationCalls,
+    crate::diagnostics::PunctuationSteps,
+) {
+    use crate::diagnostics::{PunctuationCalls, PunctuationStep, PunctuationSteps};
+    let mut steps = PunctuationSteps::default();
+    let marks = |text: &str, mark: char| text.chars().filter(|&c| c == mark).count() as i32;
+    let started = std::time::Instant::now();
+    let mut text = crate::postprocess::punctuate(text).text;
+    let chars: Vec<char> = text.chars().collect();
+    let runs = unmarked_runs(&chars, min_run);
+    if !runs.is_empty() {
+        let mut step = PunctuationStep::default();
+        let mut rewritten = String::with_capacity(text.len() + 32);
+        let mut done = 0;
+        for run in &runs {
+            rewritten.extend(&chars[done..run.start]);
+            let original: String = chars[run.clone()].iter().collect();
+            let left = REWRITE_BUDGET.saturating_sub(started.elapsed());
+            if left >= Duration::from_millis(500) {
+                let answer = punctuate_timed(endpoint, model, &original, left, &mut step.load_ms);
+                step.calls.note(Some(&answer));
+                rewritten.push_str(answer.as_deref().unwrap_or(&original));
+            } else {
+                rewritten.push_str(&original);
+            }
+            done = run.end;
+        }
+        rewritten.extend(&chars[done..]);
+        let filled = crate::postprocess::punctuate(&rewritten).text;
+        step.commas = marks(&filled, '、') - marks(&text, '、');
+        step.stops = marks(&filled, '。') - marks(&text, '。');
+        text = filled;
+        step.ms = started.elapsed().as_millis() as u64;
+        steps.fill = Some(step);
+    }
+    let chars: Vec<char> = text.chars().collect();
+    if !sentence_end_candidates(&chars).is_empty() {
+        let judging = std::time::Instant::now();
+        let mut step = PunctuationStep::default();
+        let answer =
+            judge_sentence_ends_timed(endpoint, model, &text, JUDGE_TIMEOUT, &mut step.load_ms);
+        step.calls.note(Some(&answer));
+        step.ms = judging.elapsed().as_millis() as u64;
+        if let Ok(answer) = answer {
+            step.commas = marks(&answer, '、') - marks(&text, '、');
+            step.stops = marks(&answer, '。') - marks(&text, '。');
+            text = answer;
+        }
+        steps.judge = Some(step);
+    }
+    let mut calls = PunctuationCalls::default();
+    for step in [steps.fill, steps.judge].into_iter().flatten() {
+        calls.add(step.calls);
+    }
+    (text, calls, steps)
 }
 
 /// Load the model while the user is still speaking, so the draft comes back quickly.
@@ -835,6 +1097,44 @@ pub fn installed_models_within(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_commas_after_plain_endings_are_asked_about_and_only_they_become_full_stops() {
+        let text = "今日は朝から雨だった、駅まで歩いたので、靴が濡れた、たら、午後は晴れた";
+        let chars: Vec<char> = text.chars().collect();
+        let candidates = super::sentence_end_candidates(&chars);
+        let around: Vec<String> = candidates
+            .iter()
+            .map(|&k| chars[k.saturating_sub(2)..k].iter().collect())
+            .collect();
+        // …ので、 is a connective; 、たら、 is too short to be a sentence.
+        assert_eq!(around, ["った", "れた"]);
+        assert_eq!(
+            super::numbered(&chars, &candidates),
+            "今日は朝から雨だった、[1]駅まで歩いたので、靴が濡れた、[2]たら、午後は晴れた"
+        );
+        assert_eq!(
+            super::apply_sentence_ends(&chars, &candidates, &[1, 2, 7, 0]),
+            "今日は朝から雨だった。駅まで歩いたので、靴が濡れた。たら、午後は晴れた"
+        );
+        // Never a 。 before a character no sentence starts with.
+        let chars: Vec<char> = "雨が降っていた、んで傘を持った".chars().collect();
+        let candidates = super::sentence_end_candidates(&chars);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(
+            super::apply_sentence_ends(&chars, &candidates, &[1]),
+            "雨が降っていた、んで傘を持った"
+        );
+    }
+
+    #[test]
+    fn unmarked_runs_are_found_between_marks() {
+        let chars: Vec<char> = "あいうえおかきくけこ。さしす\nたちつてとなにぬねの"
+            .chars()
+            .collect();
+        assert_eq!(super::unmarked_runs(&chars, 10), vec![0..10, 15..25]);
+        assert!(super::unmarked_runs(&chars, 11).is_empty());
+    }
+
     use super::*;
     use std::net::TcpListener;
 

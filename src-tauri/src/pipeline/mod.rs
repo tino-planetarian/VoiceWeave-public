@@ -1245,7 +1245,6 @@ async fn serve(
                         state.pull();
                         let mut committed = false;
                         if !state.failed
-                            && (cpu_engine || !state.punctuation_busy())
                             && state.pending_seconds() >= crate::streaming::MIN_PENDING_SECONDS
                         {
                             match state.pending_16k() {
@@ -1312,13 +1311,6 @@ async fn serve(
                                         if live_preview_enabled(&app) {
                                             app.preview_text(&shown_text(&app, &state.text()), "");
                                         }
-                                        let text = state.last_text().map(str::to_owned).unwrap_or_default();
-                                        if let Some(punctuation) = punctuation_settings(&app)
-                                            .filter(|_| polish_session.is_none())
-                                            .filter(|_| crate::polish::needs_punctuation(&text, PUNCTUATION_RUN))
-                                        {
-                                            state.punctuate_last(spawn_punctuation(&app, punctuation, text));
-                                        }
                                         // More may already be waiting.
                                         next_stream_step = Instant::now() + Duration::from_millis(200);
                                     }
@@ -1335,7 +1327,6 @@ async fn serve(
                             && matches!(coordinator.session, SessionState::Recording(_))
                             && !guesses_off
                             && !state.failed
-                            && !state.punctuation_busy()
                             && Instant::now() >= next_guess
                             && state.pending_seconds() >= GUESS_MIN_SECONDS
                             && live_preview_enabled(&app)

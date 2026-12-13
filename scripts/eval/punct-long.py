@@ -1,17 +1,20 @@
 """Scores the app's punctuation on long synthetic dictation (scripts/eval/punct_long_ja.json).
 
 Usage: python scripts/eval/punct-long.py --exe <punctuation_eval.exe> [--model gemma3:4b]
-       [--set dev|test|all] [--out result.json]
+       [--set dev|test|casual|all] [--out result.json]
 
 Conditions, made from each reference passage:
   none    every 、/。 removed (fast speech, one recognized stretch)
   comma   each 。 inside turned into 、 (a recognizer that only wrote commas)
   stream  split at marks into stretches of about 35+ characters, marks removed (recognition
           while speaking: each stretch reaches the AI on its own)
-  long-*  the same three conditions on three passages joined (paragraph breaks)
+  space   each 。 written as a space, 、 kept (a recognizer that writes pauses as spaces)
+  spaces  every mark written as a space
+  long-*  the same conditions on three passages joined (paragraph breaks)
 Each condition runs with the rules only, and with the local model when --model is given.
 Reported per pipeline: F1 of 。 positions, of 、 positions, of any mark, the longest
-sentence (characters between 。), paragraph breaks, and whether characters ever changed.
+sentence (characters between 。), paragraph breaks, whether characters ever changed, and
+first。: the share of passages whose first sentence got its 。 (openings are short).
 The texts are synthetic; nothing personal is read or written.
 """
 from __future__ import annotations
@@ -42,6 +45,8 @@ def conditions(reference: str) -> dict[str, list[str]]:
     out = {
         "none": [body.replace("、", "").replace("。", "")],
         "comma": [body.replace("。", "、")],
+        "space": [body.replace("。", " ")],
+        "spaces": [body.replace("。", " ").replace("、", " ")],
     }
     parts, current = [], ""
     for c in body:
@@ -78,7 +83,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, required=True)
     parser.add_argument("--model")
-    parser.add_argument("--set", default="dev", choices=["dev", "test", "all"])
+    parser.add_argument("--set", default="dev", choices=["dev", "test", "casual", "all"])
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     data = json.loads(Path(__file__).with_name("punct_long_ja.json").read_text(encoding="utf-8"))
@@ -110,7 +115,7 @@ def main() -> None:
         rows.append(row)
         key = f"{job['condition']}/{job['model'] or 'rules'}"
         s = summary.setdefault(key, {"n": 0, "changed": 0, "breaks": 0, "longest": 0, "ai_ms": 0, "asked": 0,
-                                     "accepted": 0, **{f"{k}_{m}": 0 for k in ("ref", "hyp", "hit") for m in ("。", "、", "any")}})
+                                     "accepted": 0, "first_ref": 0, "first_hit": 0, **{f"{k}_{m}": 0 for k in ("ref", "hyp", "hit") for m in ("。", "、", "any")}})
         s["n"] += 1
         s["changed"] += row["changed"]
         s["breaks"] += answer["breaks"]
@@ -124,6 +129,10 @@ def main() -> None:
             s[f"ref_{m}"] += len(ref)
             s[f"hyp_{m}"] += len(hyp)
             s[f"hit_{m}"] += len(ref & hyp)
+        stops = sorted(p for p, x in ref_marks.items() if x == "。")
+        if stops:
+            s["first_ref"] += 1
+            s["first_hit"] += hyp_marks.get(stops[0]) == "。"
         s["ref_any"] += len(ref_marks)
         s["hyp_any"] += len(hyp_marks)
         s["hit_any"] += len(set(ref_marks) & set(hyp_marks))
@@ -135,6 +144,7 @@ def main() -> None:
             "R。": round(s["hit_。"] / s["ref_。"], 3) if s["ref_。"] else 0.0,
             "F1、": f1(s["hit_、"], s["hyp_、"], s["ref_、"]),
             "F1any": f1(s["hit_any"], s["hyp_any"], s["ref_any"]),
+            "first。": round(s["first_hit"] / s["first_ref"], 2) if s["first_ref"] else "-",
             "longest": s["longest"],
             "breaks/n": round(s["breaks"] / s["n"], 2),
             "changed": s["changed"],

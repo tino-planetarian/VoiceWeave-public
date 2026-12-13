@@ -4,7 +4,10 @@ import type { CloudTrace } from "./CloudTrace";
 import type { DiagnosticModel } from "./DiagnosticModel";
 import type { FallbackReason } from "./FallbackReason";
 import type { GpuMemory } from "./GpuMemory";
+import type { LocalModelKind } from "./LocalModelKind";
 import type { MemoryState } from "./MemoryState";
+import type { PunctuationCalls } from "./PunctuationCalls";
+import type { PunctuationSteps } from "./PunctuationSteps";
 import type { RecognitionPath } from "./RecognitionPath";
 
 /**
@@ -18,9 +21,21 @@ export type SlowRecord = { at: number, earlier_run: boolean, attempt: number, mo
  */
 local_ai: boolean, 
 /**
+ * Which of the suggested local models (from 0.3.24).
+ */
+local_model_kind: LocalModelKind | null, 
+/**
  * The parts of the wait besides recognition (review 2026-12, G-17).
  */
 retry_ms: number | null, polish_ms: number | null, punctuation_ms: number | null, 
+/**
+ * The local-model punctuation requests of this recording (from 0.3.24).
+ */
+punctuation_calls: PunctuationCalls | null, 
+/**
+ * The same requests by step, with times and model loading (from 0.3.24).
+ */
+punctuation_steps: PunctuationSteps | null, 
 /**
  * Cloud mode: why the cloud's text was not used, whether this PC's was, and each
  * request's steps (times and numbers only), so a slow cloud recording keeps where it

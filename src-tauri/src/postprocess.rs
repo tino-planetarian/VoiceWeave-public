@@ -12,6 +12,9 @@ const MIN_RUN_CHARS: usize = 24;
 /// No fragment shorter than this is created before a mark, and enough text must follow.
 const MIN_BEFORE: usize = 8;
 const MIN_AFTER: usize = 6;
+/// A sentence closed at a polite ending may be this short (お疲れ様です, はい了解です):
+/// openings are short, and 8 left the first sentence of many texts without 。 (2026-12-13).
+const MIN_SENTENCE: usize = 4;
 
 /// Endings that can close a sentence, followed (without a pause) by a sentence opener.
 const SENTENCE_ENDINGS: [&str; 12] = [
@@ -31,7 +34,7 @@ const SENTENCE_ENDINGS: [&str; 12] = [
 const SENTENCE_ENDINGS_EXTRA: [&str; 1] = ["ます"];
 
 /// Words that open a new sentence, with the follow-on that must not be glued to them.
-const OPENERS: [(&str, &[char]); 15] = [
+const OPENERS: [(&str, &[char]); 20] = [
     ("まずは", &[]),
     ("まず", &['は', 'い']),
     ("それから", &[]),
@@ -47,6 +50,12 @@ const OPENERS: [(&str, &[char]); 15] = [
     ("その後", &['ろ']),
     ("つまり", &[]),
     ("また", &['は', 'も', 'ず', 'た']),
+    // Spoken openings after a polite ending (…と思いますなので、…; the user, 2026-12-13).
+    ("なので", &['す']),
+    ("なのに", &[]),
+    ("だから", &[]),
+    ("それで", &['も', 'は']),
+    ("でも", &['あ', 'い', 'な']),
 ];
 
 /// Clause connectives that take a comma, with next characters that show the word is not
@@ -142,8 +151,9 @@ fn starts_with_at(chars: &[char], start: usize, word: &str) -> bool {
     start + word.len() <= chars.len() && chars[start..start + word.len()] == word[..]
 }
 
-/// Punctuate one mark-free run. Returns the run with marks inserted.
-fn punctuate_run(chars: &[char], rules: &mut Vec<&'static str>) -> Vec<char> {
+/// Punctuate one mark-free run. Returns the run with marks inserted. In a short run
+/// (`commas` false) only sentences are closed; commas need the long run's context.
+fn punctuate_run(chars: &[char], commas: bool, rules: &mut Vec<&'static str>) -> Vec<char> {
     let mut out: Vec<char> = Vec::with_capacity(chars.len() + 8);
     // Where the current fragment began, and whether it begins a sentence (a run start or
     // right after an inserted full stop), which is the only place an opener takes a comma.
@@ -154,7 +164,7 @@ fn punctuate_run(chars: &[char], rules: &mut Vec<&'static str>) -> Vec<char> {
             let before = i - fragment_start;
             let after = chars.len() - i;
             let next = chars[i];
-            if sentence_start {
+            if sentence_start && commas {
                 if let Some((word, blocked)) = OPENERS.iter().find(|(word, _)| {
                     starts_with_at(chars, fragment_start, word)
                         && fragment_start + word.chars().count() == i
@@ -167,7 +177,7 @@ fn punctuate_run(chars: &[char], rules: &mut Vec<&'static str>) -> Vec<char> {
                     }
                 }
             }
-            if before >= MIN_BEFORE {
+            if before >= MIN_SENTENCE {
                 // A polite ending closes the sentence when a sentence opener follows, or
                 // when what follows shows no sign of running on (2026-12-12: the user found
                 // long texts left without any 。).
@@ -184,7 +194,9 @@ fn punctuate_run(chars: &[char], rules: &mut Vec<&'static str>) -> Vec<char> {
                     rules.push("punct.sentence_break");
                     fragment_start = i;
                     sentence_start = true;
-                } else if after >= MIN_AFTER
+                } else if commas
+                    && before >= MIN_BEFORE
+                    && after >= MIN_AFTER
                     && CONNECTIVES.iter().any(|(word, blocked)| {
                         ends_with_at(chars, i, word) && !blocked.contains(&next)
                     })
@@ -203,35 +215,77 @@ fn punctuate_run(chars: &[char], rules: &mut Vec<&'static str>) -> Vec<char> {
     out
 }
 
-/// Insert punctuation into long unmarked runs, and close sentences left open with a comma.
-/// Marks already in the text stay where they are; the only one ever changed is a 、 right
-/// after a polite sentence ending (…です、それから), which becomes 。 (2026-12-12: the
-/// recognizer and the local AI often chain whole sentences with 、, which also kept the
-/// text from being split into paragraphs). Otherwise only the long mark-free stretches
-/// between marks are considered.
+/// Japanese letters (kana, kanji, the long-vowel mark): a space between two of them is a
+/// pause the recognizer wrote as a space instead of a mark.
+fn is_japanese(c: char) -> bool {
+    matches!(c, '\u{3041}'..='\u{30FF}' | '\u{3400}'..='\u{9FFF}' | '々')
+}
+
+/// Insert punctuation into unmarked runs, and close sentences left open with a comma or a
+/// space. Marks already in the text stay where they are; what changes:
+/// - in a long run (24+ characters without a mark), 、 and 。 at confident boundaries;
+/// - in any run, 。 after a polite ending (…です, …ました) when the next words do not run
+///   on (2026-12-13: short opening sentences and runs between commas kept no 。);
+/// - a 、 right after a polite ending becomes 。 (…です、それから; 2026-12-12);
+/// - a space between Japanese letters becomes 。 after a polite ending, otherwise 、, and a
+///   space next to a mark is dropped (2026-12-13: the recognizer writes pauses as spaces,
+///   and a space or a Latin word used to keep the whole run from being punctuated).
+///
+/// Spaces next to Latin letters or digits (F8 で) stay. Letters never change.
 pub fn punctuate(raw: &str) -> ProcessedText {
     let mut rules = Vec::new();
     let mut result = String::with_capacity(raw.len() + 16);
     let mut run: Vec<char> = Vec::new();
     let flush = |run: &mut Vec<char>, result: &mut String, rules: &mut Vec<&'static str>| {
-        if run.len() >= MIN_RUN_CHARS && !run.iter().any(|c| c.is_whitespace() || c.is_ascii()) {
-            result.extend(punctuate_run(run, rules));
+        if run.iter().any(|&c| is_japanese(c)) {
+            let commas = run.len() >= MIN_RUN_CHARS;
+            result.extend(punctuate_run(run, commas, rules));
         } else {
             result.extend(run.iter());
         }
         run.clear();
     };
+    // Whether the text so far ends with a polite ending (looking past nothing but letters).
+    let ends_politely_here = |result: &str| {
+        // The longest ending (お願いします) and the character before ます fit in 8.
+        let mut before: Vec<char> = result.chars().rev().take(8).collect();
+        before.reverse();
+        polite_ending_at(&before, before.len())
+    };
     let all: Vec<char> = raw.chars().collect();
-    for (index, &c) in all.iter().enumerate() {
-        if MARKS.contains(&c) || c == '\n' {
+    let mut index = 0;
+    while index < all.len() {
+        let c = all[index];
+        if c.is_whitespace() && c != '\n' {
+            let gap_end = (index..all.len())
+                .find(|&k| !all[k].is_whitespace() || all[k] == '\n')
+                .unwrap_or(all.len());
+            let previous = run.last().copied().or_else(|| result.chars().last());
+            let next = all.get(gap_end).copied();
+            let is_mark_or_letter =
+                |c: Option<char>| c.is_some_and(|c| MARKS.contains(&c) || is_japanese(c));
+            if is_mark_or_letter(previous) && is_mark_or_letter(next) {
+                let between_letters =
+                    previous.is_some_and(is_japanese) && next.is_some_and(is_japanese);
+                flush(&mut run, &mut result, &mut rules);
+                if between_letters {
+                    if ends_politely_here(&result) && !runs_on_after_comma(&all, gap_end) {
+                        result.push('。');
+                        rules.push("punct.space_to_full_stop");
+                    } else {
+                        result.push('、');
+                        rules.push("punct.space_to_comma");
+                    }
+                } else {
+                    rules.push("punct.space_dropped");
+                }
+                index = gap_end;
+                continue;
+            }
+            run.push(c);
+        } else if MARKS.contains(&c) || c == '\n' {
             flush(&mut run, &mut result, &mut rules);
-            // The longest ending (お願いします) and the character before ます fit in 8.
-            let mut before: Vec<char> = result.chars().rev().take(8).collect();
-            before.reverse();
-            if c == '、'
-                && polite_ending_at(&before, before.len())
-                && !runs_on_after_comma(&all, index + 1)
-            {
+            if c == '、' && ends_politely_here(&result) && !runs_on_after_comma(&all, index + 1) {
                 result.push('。');
                 rules.push("punct.comma_to_full_stop");
             } else {
@@ -240,6 +294,7 @@ pub fn punctuate(raw: &str) -> ProcessedText {
         } else {
             run.push(c);
         }
+        index += 1;
     }
     flush(&mut run, &mut result, &mut rules);
     ProcessedText {
@@ -757,6 +812,13 @@ mod tests {
         s.chars().filter(|c| !MARKS.contains(c)).collect()
     }
 
+    /// Marks added, and spaces turned into marks or dropped, are the only changes.
+    fn letters(s: &str) -> String {
+        s.chars()
+            .filter(|c| !MARKS.contains(c) && !c.is_whitespace())
+            .collect()
+    }
+
     // Evaluation set. Inputs are synthetic spoken-style Japanese, never recorded speech.
     #[test]
     fn evaluation_cases_insert_only_at_confident_boundaries() {
@@ -885,12 +947,48 @@ mod tests {
     }
 
     #[test]
-    fn text_with_ascii_or_spaces_is_never_modified() {
-        let raw =
-            "このスクリプトはPythonで書いてありますがうまく動かないのでログを確認してください";
-        assert_eq!(text(raw), raw);
-        let raw = "この スクリプトは ありますがうまく動かないのでログを確認してください ありがとう";
-        assert_eq!(text(raw), raw);
+    fn short_sentences_spaces_latin_words_and_spoken_openers_are_handled() {
+        // A short opening sentence, and a run between commas, are closed too.
+        assert_eq!(
+            text("お疲れ様です田中ですこの前の件ですが資料を送りましたので確認をお願いします"),
+            "お疲れ様です。田中です。この前の件ですが、資料を送りましたので、確認をお願いします"
+        );
+        assert_eq!(
+            text("はい了解です明日の会議は十時からです場所はいつもの会議室です"),
+            "はい了解です。明日の会議は十時からです。場所はいつもの会議室です"
+        );
+        assert_eq!(
+            text("お疲れ様です田中です、先日の件"),
+            "お疲れ様です。田中です。先日の件"
+        );
+        // A pause written as a space: 。 after a polite ending, 、 elsewhere.
+        assert_eq!(
+            text("悪くはないと思いますが ただし内容も見てもらっているんです で見てもらうと分かります"),
+            "悪くはないと思いますが、ただし内容も見てもらっているんです。で見てもらうと分かります"
+        );
+        // A space next to a mark goes; one next to a Latin word or digits stays.
+        assert_eq!(
+            text("確認しました。 次は資料です"),
+            "確認しました。次は資料です"
+        );
+        assert_eq!(text("F8 で録音します"), "F8 で録音します");
+        // A Latin word no longer keeps the whole run from being punctuated.
+        assert_eq!(
+            text("AIで句読点をつけてもらっていますなのでそこは安心してください"),
+            "AIで句読点をつけてもらっています。なので、そこは安心してください"
+        );
+        // なので after a polite ending starts a sentence; なのです does not.
+        assert_eq!(
+            text("結構抜けたままになっていると思いますなので対処を考えてください"),
+            "結構抜けたままになっていると思います。なので、対処を考えてください"
+        );
+        let out = text("この部分は前回の資料と同じですなので数字だけ確認してください");
+        assert!(out.contains("です。なので、"), "{out}");
+        // Text without Japanese is left alone.
+        assert_eq!(
+            text("this is a test of the rules"),
+            "this is a test of the rules"
+        );
     }
 
     #[test]
@@ -981,8 +1079,8 @@ mod tests {
             }
             let (replaced, _) = apply_aliases(&raw, &entries);
             let processed = punctuate(&replaced);
-            // Punctuation only ever adds marks to what the dictionary produced.
-            assert_eq!(without_marks(&processed.text), without_marks(&replaced));
+            // Punctuation only ever adds marks (or turns spaces into them).
+            assert_eq!(letters(&processed.text), letters(&replaced));
         }
     }
 

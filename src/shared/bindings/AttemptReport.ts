@@ -10,6 +10,8 @@ import type { Loudness } from "./Loudness";
 import type { MemoryState } from "./MemoryState";
 import type { Outcome } from "./Outcome";
 import type { PolishResult } from "./PolishResult";
+import type { PunctuationCalls } from "./PunctuationCalls";
+import type { PunctuationSteps } from "./PunctuationSteps";
 import type { RecognitionPath } from "./RecognitionPath";
 import type { Recovery } from "./Recovery";
 import type { Timings } from "./Timings";
@@ -31,6 +33,15 @@ polish: PolishResult | null,
  * Local-model punctuation: used, or why the rules were used instead.
  */
 punctuation: PolishResult | null, 
+/**
+ * Each request for local-model punctuation in this recording (parts while speaking,
+ * the rest, or the whole): how many answers were used and why the others were not.
+ */
+punctuation_calls: PunctuationCalls | null, 
+/**
+ * The same requests by step, with times and model loading.
+ */
+punctuation_steps: PunctuationSteps | null, 
 /**
  * A stock subtitle line ("ご視聴ありがとうございました") was removed from the end.
  */

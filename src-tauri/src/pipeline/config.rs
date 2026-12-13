@@ -98,34 +98,23 @@ pub(super) const PUNCTUATION_RUN: usize = 24;
 /// a large model (14B) takes far longer, and the recording would miss it entirely.
 pub(super) const MAX_WARM_UP_WAIT: Duration = Duration::from_secs(10);
 
-/// A remainder shorter than this (after recognition while speaking) gets the rule
-/// punctuation only: the local model would add a second or more to the wait for a few
-/// marks (the parts before it were punctuated while the user spoke).
-pub(super) const TAIL_AI_MIN_CHARS: usize = 60;
-
-/// At stop, how long to wait for the parts' background punctuation (recognition while
-/// speaking). Parts whose answer is later keep the recognized text.
-pub(super) const STREAM_PUNCTUATION_WAIT: Duration = Duration::from_millis(1500);
-
 /// Time allowed for a cloud draft. Cloud models answer in seconds; this only bounds a
 /// stalled connection.
 pub(super) const CLOUD_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Punctuate `text` with the local model in the background; None on any failure.
+/// Punctuate `text` with the local model in the background (polish::punctuate_with_model).
 pub(super) fn spawn_punctuation(
     app: &App,
     punctuation: crate::settings::PunctuationSettings,
     text: String,
-) -> std::thread::JoinHandle<Option<String>> {
+) -> std::thread::JoinHandle<(
+    String,
+    crate::diagnostics::PunctuationCalls,
+    crate::diagnostics::PunctuationSteps,
+)> {
     let endpoint = polish_endpoint(app);
     std::thread::spawn(move || {
-        crate::polish::punctuate(
-            &endpoint,
-            &punctuation.model,
-            &text,
-            crate::polish::PUNCTUATION_TIMEOUT,
-        )
-        .ok()
+        crate::polish::punctuate_with_model(&endpoint, &punctuation.model, &text, PUNCTUATION_RUN)
     })
 }
 

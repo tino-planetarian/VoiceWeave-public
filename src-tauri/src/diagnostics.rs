@@ -286,6 +286,11 @@ pub struct AttemptReport {
     pub polish: Option<crate::polish::PolishResult>,
     /// Local-model punctuation: used, or why the rules were used instead.
     pub punctuation: Option<crate::polish::PolishResult>,
+    /// Each request for local-model punctuation in this recording (parts while speaking,
+    /// the rest, or the whole): how many answers were used and why the others were not.
+    pub punctuation_calls: Option<PunctuationCalls>,
+    /// The same requests by step, with times and model loading.
+    pub punctuation_steps: Option<PunctuationSteps>,
     /// A stock subtitle line ("ご視聴ありがとうございました") was removed from the end.
     pub subtitle_tail_removed: Option<bool>,
     /// A phrase repeated over and over (a decoding loop) was collapsed to one.
@@ -459,6 +464,9 @@ pub struct DiagnosticsSnapshot {
     pub gaps: GapStats,
     /// How giving Esc back before input went, kept across restarts (C3-02).
     pub escape: EscapeStats,
+    /// Local-model punctuation requests and what became of them, kept across restarts
+    /// (2026-12-13: to see where 。 is lost when the AI is chosen).
+    pub punctuation: PunctuationStats,
     /// Counts and duration statistics since start. No per-attempt records or text.
     pub summary: SessionSummary,
     /// The history file could not be read or written (None: fine).
@@ -524,6 +532,9 @@ pub struct SlowRecord {
     /// known here. Records saved before 0.3.17 kept the model's name, which is not read.
     #[serde(default)]
     pub local_ai: bool,
+    /// Which of the suggested local models (from 0.3.24).
+    #[serde(default)]
+    pub local_model_kind: Option<LocalModelKind>,
     /// The parts of the wait besides recognition (review 2026-12, G-17).
     #[serde(default)]
     pub retry_ms: Option<u64>,
@@ -531,6 +542,12 @@ pub struct SlowRecord {
     pub polish_ms: Option<u64>,
     #[serde(default)]
     pub punctuation_ms: Option<u64>,
+    /// The local-model punctuation requests of this recording (from 0.3.24).
+    #[serde(default)]
+    pub punctuation_calls: Option<PunctuationCalls>,
+    /// The same requests by step, with times and model loading (from 0.3.24).
+    #[serde(default)]
+    pub punctuation_steps: Option<PunctuationSteps>,
     /// Cloud mode: why the cloud's text was not used, whether this PC's was, and each
     /// request's steps (times and numbers only), so a slow cloud recording keeps where it
     /// stopped after later recordings (from 0.3.20).
@@ -588,6 +605,122 @@ impl EscapeStats {
         };
         *slot += 1;
     }
+}
+
+/// What became of local-model punctuation requests. Counts only, never text.
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct PunctuationCalls {
+    #[serde(default)]
+    pub asked: u64,
+    /// The answer's marks were used.
+    #[serde(default)]
+    pub used: u64,
+    /// The answer changed too many characters to line up with the text.
+    #[serde(default)]
+    pub changed: u64,
+    /// Not answered in time: the rules were used.
+    #[serde(default)]
+    pub late: u64,
+    /// Any other failure (not reachable, an error, an empty answer).
+    #[serde(default)]
+    pub failed: u64,
+}
+
+impl PunctuationCalls {
+    /// Count one request: its result, or None when it did not finish in time.
+    pub fn note<T>(&mut self, result: Option<&Result<T, crate::polish::PolishError>>) {
+        self.asked += 1;
+        let slot = match result {
+            None => &mut self.late,
+            Some(Ok(_)) => &mut self.used,
+            Some(Err(crate::polish::PolishError::Changed)) => &mut self.changed,
+            Some(Err(crate::polish::PolishError::Timeout)) => &mut self.late,
+            Some(Err(_)) => &mut self.failed,
+        };
+        *slot += 1;
+    }
+
+    pub fn add(&mut self, other: PunctuationCalls) {
+        self.asked += other.asked;
+        self.used += other.used;
+        self.changed += other.changed;
+        self.late += other.late;
+        self.failed += other.failed;
+    }
+}
+
+/// One step of the local-model punctuation of a recording (from 0.3.24).
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct PunctuationStep {
+    /// Wall time of the step.
+    #[serde(default)]
+    pub ms: u64,
+    /// Of that, the time Ollama spent loading the model (from its answers; None when no
+    /// answer came). A large value means the model was not loaded yet.
+    #[serde(default)]
+    pub load_ms: Option<u64>,
+    #[serde(default)]
+    pub calls: PunctuationCalls,
+    /// How many 、 and 。 the step added (negative: removed; a 、 the model made a 。
+    /// counts as -1 and +1). Counts only, never text (2026-12-14: whether the model added
+    /// anything the rules had not).
+    #[serde(default)]
+    pub commas: i32,
+    #[serde(default)]
+    pub stops: i32,
+}
+
+/// The two steps of the local-model punctuation after a recording: filling stretches
+/// without any mark, and judging which commas end a sentence (2026-12-14: the first
+/// recording's 5 s could not be put on either).
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct PunctuationSteps {
+    #[serde(default)]
+    pub fill: Option<PunctuationStep>,
+    #[serde(default)]
+    pub judge: Option<PunctuationStep>,
+}
+
+/// Which local model a recording was set to use, as a fixed code: the name is typed in
+/// the settings and is not kept (0.3.17). The two suggested models differ in size, which
+/// decides whether the model fits on the GPU next to large-v3 (2026-12-14).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub enum LocalModelKind {
+    Gemma3_4b,
+    Qwen25_7b,
+    Other,
+}
+
+impl LocalModelKind {
+    pub fn of(name: &str) -> Self {
+        let name = name.trim();
+        if name.starts_with("gemma3:4b") {
+            Self::Gemma3_4b
+        } else if name.starts_with("qwen2.5:7b") {
+            Self::Qwen25_7b
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// PunctuationCalls summed over recordings, kept across restarts.
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct PunctuationStats {
+    /// When counting began (Unix seconds; 0: nothing counted yet).
+    #[serde(default)]
+    pub since: u64,
+    /// Recordings that asked at least once.
+    #[serde(default)]
+    pub recordings: u64,
+    #[serde(default)]
+    pub calls: PunctuationCalls,
 }
 
 /// Recordings and the gaps in them, for one range of memory use at the start.
@@ -667,6 +800,7 @@ struct History {
     slow: Vec<SlowRecord>,
     gaps: GapStats,
     escape: EscapeStats,
+    punctuation: PunctuationStats,
 }
 
 /// The file as read: each record on its own, so one a later version changed (a renamed
@@ -683,6 +817,8 @@ struct StoredHistory {
     gaps: Option<serde_json::Value>,
     #[serde(default)]
     escape: Option<serde_json::Value>,
+    #[serde(default)]
+    punctuation: Option<serde_json::Value>,
 }
 
 /// Read the history file. Ok(None): there is none yet. Err: it is there but cannot be used.
@@ -712,6 +848,10 @@ fn read_history(path: &std::path::Path) -> Result<Option<History>, ReadProblem> 
             .unwrap_or_default(),
         escape: stored
             .escape
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default(),
+        punctuation: stored
+            .punctuation
             .and_then(|value| serde_json::from_value(value).ok())
             .unwrap_or_default(),
     }))
@@ -849,6 +989,7 @@ impl DiagnosticsStore {
         snapshot.recent_slow = history.slow;
         snapshot.gaps = history.gaps;
         snapshot.escape = history.escape;
+        snapshot.punctuation = history.punctuation;
         for record in &mut snapshot.recent_errors {
             record.earlier_run = true;
         }
@@ -979,6 +1120,14 @@ impl DiagnosticsStore {
         }
         let now = unix_now();
         state.snapshot.gaps.count(&report, now);
+        if let Some(calls) = report.punctuation_calls.filter(|calls| calls.asked > 0) {
+            let stats = &mut state.snapshot.punctuation;
+            if stats.since == 0 {
+                stats.since = now;
+            }
+            stats.recordings += 1;
+            stats.calls.add(calls);
+        }
         if let (true, Some(ms)) = (delivered, report.timings.stop_to_complete_ms) {
             if ms >= SLOW_MS {
                 push_recent(
@@ -996,9 +1145,12 @@ impl DiagnosticsStore {
                         memory: report.memory_start,
                         gpu: report.gpu,
                         local_ai: report.local_model.is_some(),
+                        local_model_kind: report.local_model.as_deref().map(LocalModelKind::of),
                         retry_ms: report.timings.retry_ms,
                         polish_ms: report.timings.polish_ms,
                         punctuation_ms: report.timings.punctuation_ms,
+                        punctuation_calls: report.punctuation_calls,
+                        punctuation_steps: report.punctuation_steps,
                         cloud_fallback: report.cloud_fallback,
                         local_used: report.local_used,
                         cloud_attempts: report.cloud_attempts.clone(),
@@ -1051,6 +1203,7 @@ impl StoreState {
             slow: self.snapshot.recent_slow.clone(),
             gaps: self.snapshot.gaps,
             escape: self.snapshot.escape,
+            punctuation: self.snapshot.punctuation,
         };
         let bytes = serde_json::to_vec_pretty(&history).ok()?;
         Some((self.snapshot.revision, path, bytes))
@@ -1086,6 +1239,8 @@ impl SessionMetrics {
                 restatements_fixed: None,
                 polish: None,
                 punctuation: None,
+                punctuation_calls: None,
+                punctuation_steps: None,
                 subtitle_tail_removed: None,
                 repeats_collapsed: None,
                 paragraph_breaks: None,
@@ -1194,8 +1349,8 @@ mod tests {
         assert_eq!(state.revision, 21);
         let json = serde_json::to_value(store.snapshot()).unwrap();
         // revision, latest, last_error, last_empty, recent_errors, recent_slow, gaps, escape,
-        // summary, history_problem
-        assert_eq!(json.as_object().unwrap().len(), 10);
+        // punctuation, summary, history_problem
+        assert_eq!(json.as_object().unwrap().len(), 11);
         assert!(state.last_empty.is_none());
         assert!(json.get("history").is_none());
         assert_eq!(state.summary.attempts, 20);
@@ -1228,6 +1383,68 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert_eq!(older.escape, EscapeStats::default());
         assert_eq!(older.history_problem, None);
+    }
+
+    #[test]
+    fn punctuation_requests_are_counted_and_survive_a_restart_with_the_slow_record() {
+        let path = std::env::temp_dir().join(format!("vw-history-{}.json", Uuid::new_v4()));
+        let store = DiagnosticsStore::with_history(path.clone());
+        let mut calls = PunctuationCalls::default();
+        calls.note::<String>(Some(&Ok(String::new())));
+        calls.note::<String>(Some(&Err(crate::polish::PolishError::Changed)));
+        calls.note::<String>(None);
+        calls.note::<String>(Some(&Err(crate::polish::PolishError::Unreachable)));
+        assert_eq!(
+            (
+                calls.asked,
+                calls.used,
+                calls.changed,
+                calls.late,
+                calls.failed
+            ),
+            (4, 1, 1, 1, 1)
+        );
+        let mut slow =
+            SessionMetrics::new(Uuid::new_v4(), 1, DiagnosticModel::Standard, Instant::now())
+                .finish(Outcome::SentUnverified);
+        slow.timings.stop_to_complete_ms = Some(4_000);
+        slow.punctuation_calls = Some(calls);
+        let steps = PunctuationSteps {
+            fill: Some(PunctuationStep {
+                ms: 4_100,
+                load_ms: Some(2_300),
+                calls,
+                commas: 3,
+                stops: 1,
+            }),
+            judge: None,
+        };
+        slow.punctuation_steps = Some(steps);
+        slow.local_model = Some("qwen2.5:7b-instruct".into());
+        store.completed(slow);
+        // A recording that did not ask is not counted.
+        let mut quiet =
+            SessionMetrics::new(Uuid::new_v4(), 2, DiagnosticModel::Standard, Instant::now())
+                .finish(Outcome::SentUnverified);
+        quiet.punctuation_calls = Some(PunctuationCalls::default());
+        store.completed(quiet);
+        let restarted = DiagnosticsStore::with_history(path.clone()).snapshot();
+        assert!(restarted.punctuation.since > 0);
+        assert_eq!(restarted.punctuation.recordings, 1);
+        assert_eq!(restarted.punctuation.calls, calls);
+        assert_eq!(restarted.recent_slow[0].punctuation_calls, Some(calls));
+        assert_eq!(restarted.recent_slow[0].punctuation_steps, Some(steps));
+        assert_eq!(
+            restarted.recent_slow[0].local_model_kind,
+            Some(LocalModelKind::Qwen25_7b)
+        );
+        assert_eq!(LocalModelKind::of("gemma3:4b"), LocalModelKind::Gemma3_4b);
+        assert_eq!(LocalModelKind::of("llama3:8b"), LocalModelKind::Other);
+        // A file from before the counts starts them at zero.
+        std::fs::write(&path, br#"{"schema_version":1,"errors":[],"slow":[]}"#).unwrap();
+        let older = DiagnosticsStore::with_history(path.clone()).snapshot();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(older.punctuation, PunctuationStats::default());
     }
 
     #[test]

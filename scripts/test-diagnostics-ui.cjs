@@ -101,6 +101,33 @@ test('Esc hand-back failures are shown and copied only once one happened', () =>
   assert.match(component.diagnosticsText({ revision: 43, latest, last_error: null, escape: missed }), /Escを返せなかった回数/);
 });
 
+test('local-AI punctuation requests are shown and copied as counts only', () => {
+  const calls = { asked: 5, used: 3, changed: 1, late: 1, failed: 0 };
+  const stats = { since: 1765000000, recordings: 2, calls };
+  assert.doesNotMatch(render({ revision: 50, latest, last_error: null }), /AIによる句読点の集計/);
+  const html = render({ revision: 51, latest: { ...latest, punctuation_calls: calls }, last_error: null, punctuation: stats });
+  assert.match(html, /AIによる句読点の集計（[^）]*、2 回の録音）: 頼んだ 5 \/ 使えた 3 \/ 文字が変わり不採用 1 \/ 間に合わず 1 \/ その他の失敗 0/);
+  assert.match(html, /AIによる句読点の内訳: 頼んだ 5/);
+  const copied = component.diagnosticsText({ revision: 52, latest: { ...latest, punctuation_calls: calls }, last_error: null, punctuation: stats,
+    recent_slow: [{ at: 1765000000, earlier_run: true, attempt: 3, model: "standard", stop_to_complete_ms: 4000, punctuation_calls: calls }] });
+  assert.match(copied, /AIによる句読点の集計/);
+  assert.match(copied, /AIによる句読点の内訳/);
+  assert.match(copied, /AIの句読点: 頼んだ 5/);
+});
+
+test('the two local-AI punctuation steps show their time and the model loading', () => {
+  const one = { asked: 1, used: 1, changed: 0, late: 0, failed: 0 };
+  const steps = { fill: { ms: 4100, load_ms: 2300, calls: one, commas: 3, stops: 1 }, judge: { ms: 400, load_ms: 20, calls: one, commas: -2, stops: 2 } };
+  const html = render({ revision: 60, latest: { ...latest, punctuation_steps: steps }, last_error: null });
+  assert.match(html, /AIによる句読点の段階: 句読点のない部分を補う 4\.1秒（頼んだ 1 \/ 使えた 1、うちAIの読み込み 2\.3秒 · 「、」\+3 「。」\+1） · 文の終わりの判断 0\.4秒（頼んだ 1 \/ 使えた 1 · 「、」-2 「。」\+2）/);
+  const copied = component.diagnosticsText({ revision: 61, latest: { ...latest, punctuation_steps: steps }, last_error: null,
+    recent_slow: [{ at: 1765000000, earlier_run: true, attempt: 3, model: "standard", stop_to_complete_ms: 5000, local_ai: true, local_model_kind: "qwen25_7b", punctuation_steps: { fill: null, judge: steps.judge } }] });
+  assert.match(copied, /AIによる句読点の段階: 句読点のない部分を補う 4\.1秒/);
+  assert.match(copied, /文の終わりの判断 0\.4秒（頼んだ 1 \/ 使えた 1 · 「、」-2 「。」\+2）/);
+  assert.match(copied, /PC内のAIを使う設定（qwen2\.5:7b）/);
+  assert.doesNotMatch(render({ revision: 62, latest, last_error: null }), /AIによる句読点の段階/);
+});
+
 test('summary shows counts, fallback reasons and duration statistics only', () => {
   const summary = { attempts: 12, delivered: 11, failed: 1, fast_path: 10, fallback: 1, full_path: 0,
     fallback_reasons: [{ reason: 'no_speech', count: 1 }],

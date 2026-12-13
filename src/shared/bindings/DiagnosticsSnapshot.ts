@@ -6,6 +6,7 @@ import type { EscapeStats } from "./EscapeStats";
 import type { FailureReport } from "./FailureReport";
 import type { GapStats } from "./GapStats";
 import type { HistoryProblem } from "./HistoryProblem";
+import type { PunctuationStats } from "./PunctuationStats";
 import type { SessionSummary } from "./SessionSummary";
 import type { SlowRecord } from "./SlowRecord";
 
@@ -31,6 +32,11 @@ gaps: GapStats,
  * How giving Esc back before input went, kept across restarts (C3-02).
  */
 escape: EscapeStats, 
+/**
+ * Local-model punctuation requests and what became of them, kept across restarts
+ * (2026-12-13: to see where 。 is lost when the AI is chosen).
+ */
+punctuation: PunctuationStats, 
 /**
  * Counts and duration statistics since start. No per-attempt records or text.
  */

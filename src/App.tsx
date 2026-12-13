@@ -431,7 +431,7 @@ function App() {
       <header data-tauri-drag-region>
         <img className="mark" src={appIcon} alt="" width="44" height="44" draggable={false} data-tauri-drag-region />
         <div className="header-title" data-tauri-drag-region>
-          <p className="eyebrow" data-tauri-drag-region>LOCAL VOICE INPUT · 試用版</p>
+          <p className="eyebrow" data-tauri-drag-region>LOCAL VOICE INPUT</p>
           <h1 data-tauri-drag-region>VoiceWeave</h1>
         </div>
         <div className="header-status" role="status" data-tauri-drag-region>
@@ -576,7 +576,7 @@ function App() {
           </label>}>録音を始めたときに、入力先と、画面に見えているウィンドウ（最大3つ）の表示中の文字を読みます（メニュー・タブ・ボタン・パスワード欄は読みません）。ふだんの入力では、用語集と辞書の言葉のうち画面に出ているものだけを聞き取りのヒントにします（認識をPC内で行うときは、PC内だけで使います。認識を「クラウド（Groq）」にしているときは、「クラウド認識に添えるヒント」をオンにした場合だけ、Groqへ送られます）。整形モードで外部のAIを使うときは、画面の文字の一部（最大2000字）も参考として送ります。読んだ文字は保存しません（拾った用語は診断タブで確認できます）。</Help>
           <p className="detail">画面に見えている文字を読みます（保存しません）。外部へ送られるのは、クラウド認識のヒントをオンにしたときと、整形で外部のAIを使うときだけです。</p>
           {settings.punctuation && <>
-            <Help className="field-title" title="句読点の補い方">規則は、「です」「ました」「ください」などの文末に「。」を補い、文末に付いた「、」を「。」に直します。早口で句読点のない長い部分には、言葉のつながりから「、」も補います。PC内のAIは、句読点のない長い部分があるときだけ使い、その答えからは「、」「。」の位置だけを使います（文字は変えません）。</Help>
+            <Help className="field-title" title="句読点の補い方">規則は、「です」「ました」「ください」などの文末に「。」を補い、文末に付いた「、」を「。」に直します。早口で句読点のない長い部分には、言葉のつながりから「、」も補います。PC内のAIは録音の後に1回だけ使い、規則の後で、句読点のない長い部分に「、」「。」を補い、「〜た、」「〜だ、」のような区切りが文の終わりかを判断して「。」にします。文字は変えません。</Help>
             <select className="field-select" aria-label="句読点の補い方" value={settings.punctuation.mode} disabled={settingsBusy}
               onChange={(event) => setSettings({ ...settings, punctuation: { ...settings.punctuation!, mode: event.target.value as "rules" | "local_ai" } })}>
               <option value="rules">規則（標準・速い）</option>
@@ -584,7 +584,7 @@ function App() {
             </select>
           </>}
           {settings.punctuation?.mode === "local_ai" && <>
-            <Help className="field-title" title="句読点に使うAIモデル">AIを使うと、入力が約1〜1.5秒遅くなります。おすすめは gemma3:4b（qwen2.5:7b はより正確で、さらに約0.5秒遅い）。</Help>
+            <Help className="field-title" title="句読点に使うAIモデル">AIを使うと、入力が約0.5〜3秒遅くなります（句読点のない部分が長いほど長め）。おすすめは gemma3:4b（qwen2.5:7b はさらに遅くなります）。</Help>
             <select className="field-select" aria-label="句読点に使うAIモデル" value={settings.punctuation.model} disabled={settingsBusy}
               onChange={(event) => setSettings({ ...settings, punctuation: { ...settings.punctuation!, model: event.target.value } })}>
               {[...new Set(["gemma3:4b", "qwen2.5:7b", settings.punctuation.model])].map((model) => <option key={model} value={model}>{model}</option>)}
@@ -596,7 +596,9 @@ function App() {
             </label>}>メモリの使用率が90%を超える（または空きが約1GB未満）と、その間だけ規則で句読点を打ち、AIをメモリから降ろします。そのような状態が続くと、録音の右下に、設定を「規則」に切り替えるかどうかの確認が1度だけ出ます。</Help>
             {settings.polish?.endpoint && <OllamaGuide endpoint={settings.polish.endpoint} model={settings.punctuation.model} />}
             {nvidiaGpu === false && <p className="detail warning">このPCにはNVIDIAのGPUがないため、AIはCPUで動きます。句読点のたびに数秒かかり、録音が途切れやすくなるため、おすすめしません（「規則」で十分です）。</p>}
-            {settings.recognition.preset === "accurate" && <p className="detail warning">高精度（large-v3）とPC内のAIを一緒に使うと、GPUのメモリ（6GB）が足りなくなり、認識が止まることがあります{settings.punctuation.model.startsWith("qwen2.5:7b") ? "（qwen2.5:7b は約5GBを使います）" : ""}。句読点は「規則」にするか、認識を標準（turbo）にしてください。</p>}
+            {settings.recognition.preset === "accurate" && (settings.punctuation.model.startsWith("gemma3:4b")
+              ? <p className="detail">高精度（large-v3）と gemma3:4b を一緒に使うと、GPUのメモリ（6GB）の空きは約0.3GBになります。GPUを使うほかのアプリ（動画など）を開くと、認識が遅くなることがあります。そのときは認識を標準（turbo）にしてください。</p>
+              : <p className="detail warning">高精度（large-v3）と{settings.punctuation.model.startsWith("qwen2.5:7b") ? " qwen2.5:7b（約5GB）" : "このモデル"}を一緒に使うと、GPUのメモリ（6GB）に収まらず、句読点が数秒遅くなったり認識が止まったりします。モデルを gemma3:4b にするか、認識を標準（turbo）にしてください。</p>)}
           </>}
         </section>}
       </div>}

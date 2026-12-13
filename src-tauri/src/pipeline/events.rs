@@ -475,52 +475,16 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                 }
                 other => other,
             };
-            // Recognition while speaking: the parts go in front of the remainder, each
-            // with the local-AI punctuation it got in the background while the user was
-            // still speaking. Only the remainder is punctuated now, so the wait does not
-            // grow with the length of the recording. Polishing rewrites the text anyway
-            // and skips the AI punctuation (one model on the GPU at a time).
+            // Recognition while speaking: the parts go in front of the remainder. The
+            // local-AI punctuation runs once on the whole text below (2026-12-13: asking
+            // per part held up recognition while speaking, and judged without context).
+            // Polishing rewrites the text anyway and skips it (one model on the GPU at a
+            // time).
             let ai_punctuation =
                 punctuation_settings_gated(app, true).filter(|_| polish.is_none() && !english);
-            let mut stream_punctuated = false;
-            let transcription = match (transcription, streamed.as_mut()) {
+            let transcription = match (transcription, streamed.as_ref()) {
                 (Transcription::Completed(Ok(mut result)), Some(stream)) => {
-                    let started = Instant::now();
-                    let tail_job = ai_punctuation
-                        .clone()
-                        .filter(|_| result.text.chars().count() >= TAIL_AI_MIN_CHARS)
-                        .filter(|_| crate::polish::needs_punctuation(&result.text, PUNCTUATION_RUN))
-                        .map(|punctuation| {
-                            spawn_punctuation(app, punctuation, result.text.clone())
-                        });
-                    let (prefix, mut punctuated) = stream
-                        .finished_text(Instant::now() + STREAM_PUNCTUATION_WAIT)
-                        .await;
-                    let mut tail = std::mem::take(&mut result.text);
-                    if let Some(job) = tail_job {
-                        // Esc does not wait for the local AI (review 2026-12-10, A3-04).
-                        while !job.is_finished()
-                            && cancellation.load(Ordering::Acquire) == expected_generation
-                        {
-                            tokio::time::sleep(Duration::from_millis(20)).await;
-                        }
-                        if job.is_finished() {
-                            if let Ok(Some(answer)) = job.join() {
-                                tail = answer;
-                                punctuated += 1;
-                            }
-                        }
-                    }
-                    result.text = format!("{prefix}{tail}");
-                    if ai_punctuation.is_some() {
-                        stream_punctuated = true;
-                        if let Some(metrics) = metrics.as_mut() {
-                            metrics.report.timings.punctuation_ms =
-                                Some(diagnostics::elapsed_ms(started));
-                            metrics.report.punctuation =
-                                (punctuated > 0).then_some(crate::polish::PolishResult::Drafted);
-                        }
-                    }
+                    result.text = format!("{}{}", stream.text(), result.text);
                     Transcription::Completed(Ok(result))
                 }
                 (transcription, _) => transcription,
@@ -639,21 +603,14 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                     };
                     // Local-model punctuation (opt-in) only where a long stretch has no
                     // marks; the answer is used only if it changed nothing but 、/。.
-                    let with_terms = match ai_punctuation.filter(|_| !stream_punctuated) {
-                        Some(punctuation)
-                            if crate::polish::needs_punctuation(&with_terms, PUNCTUATION_RUN) =>
-                        {
+                    // Local-model punctuation (opt-in), once on the whole text: the rules,
+                    // the model on stretches still unmarked, then the model's judging of the
+                    // commas after plain endings (polish::punctuate_with_model). Only marks
+                    // ever change.
+                    let with_terms = match ai_punctuation {
+                        Some(punctuation) => {
                             let started = Instant::now();
-                            let endpoint = polish_endpoint(app);
-                            let text = with_terms.clone();
-                            let job = std::thread::spawn(move || {
-                                crate::polish::punctuate(
-                                    &endpoint,
-                                    &punctuation.model,
-                                    &text,
-                                    crate::polish::PUNCTUATION_TIMEOUT,
-                                )
-                            });
+                            let job = spawn_punctuation(app, punctuation, with_terms.clone());
                             // Esc does not wait for the local AI: the cancel is taken below,
                             // before the text becomes the last result (review 2026-12-10,
                             // A3-04). An answer after that is thrown away.
@@ -662,25 +619,38 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                             {
                                 tokio::time::sleep(Duration::from_millis(20)).await;
                             }
-                            let finished = job.is_finished();
-                            let result = if finished {
-                                job.join()
-                                    .unwrap_or(Err(crate::polish::PolishError::BadResponse))
+                            let answer = if job.is_finished() {
+                                job.join().ok()
                             } else {
-                                Err(crate::polish::PolishError::Empty)
+                                None
                             };
                             if let Some(metrics) = metrics.as_mut() {
-                                metrics.report.timings.punctuation_ms =
-                                    Some(diagnostics::elapsed_ms(started));
-                                metrics.report.punctuation = Some(match &result {
-                                    _ if !finished => crate::polish::PolishResult::Cancelled,
-                                    Ok(_) => crate::polish::PolishResult::Drafted,
-                                    Err(error) => (*error).into(),
-                                });
+                                let calls = answer.as_ref().map(|(_, calls, _)| *calls);
+                                if calls.is_none_or(|calls| calls.asked > 0) {
+                                    metrics.report.timings.punctuation_ms =
+                                        Some(diagnostics::elapsed_ms(started));
+                                }
+                                metrics.report.punctuation = match calls {
+                                    None => Some(crate::polish::PolishResult::Cancelled),
+                                    Some(calls) if calls.asked == 0 => None,
+                                    Some(calls) if calls.used > 0 => {
+                                        Some(crate::polish::PolishResult::Drafted)
+                                    }
+                                    Some(calls) if calls.late > 0 => {
+                                        Some(crate::polish::PolishResult::Timeout)
+                                    }
+                                    Some(calls) if calls.changed > 0 => {
+                                        Some(crate::polish::PolishResult::Changed)
+                                    }
+                                    Some(_) => Some(crate::polish::PolishResult::BadResponse),
+                                };
+                                metrics.report.punctuation_calls = calls;
+                                metrics.report.punctuation_steps =
+                                    answer.as_ref().map(|(_, _, steps)| *steps);
                             }
-                            result.unwrap_or(with_terms)
+                            answer.map(|(text, _, _)| text).unwrap_or(with_terms)
                         }
-                        _ => with_terms,
+                        None => with_terms,
                     };
                     let final_text = if english
                         || std::env::var("VOICEWEAVE_PUNCTUATION").as_deref() == Ok("off")
@@ -859,13 +829,7 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                                     }
                                     // The transcript goes in instead; a polish recording
                                     // skipped the AI punctuation, so add it now.
-                                    match punctuation_settings(app).filter(|_| {
-                                        !polish_cancelled
-                                            && crate::polish::needs_punctuation(
-                                                &final_text,
-                                                PUNCTUATION_RUN,
-                                            )
-                                    }) {
+                                    match punctuation_settings(app).filter(|_| !polish_cancelled) {
                                         Some(punctuation) => {
                                             let text = final_text.clone();
                                             let job = spawn_punctuation(app, punctuation, text);
@@ -876,7 +840,10 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                                                 tokio::time::sleep(Duration::from_millis(20)).await;
                                             }
                                             if job.is_finished() {
-                                                job.join().ok().flatten().unwrap_or(final_text)
+                                                job.join()
+                                                    .ok()
+                                                    .map(|(text, _, _)| text)
+                                                    .unwrap_or(final_text)
                                             } else {
                                                 final_text
                                             }

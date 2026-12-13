@@ -16,6 +16,11 @@ import type { Loudness } from "./shared/bindings/Loudness";
 import type { MemoryState } from "./shared/bindings/MemoryState";
 import type { Outcome } from "./shared/bindings/Outcome";
 import type { PolishResult } from "./shared/bindings/PolishResult";
+import type { PunctuationCalls } from "./shared/bindings/PunctuationCalls";
+import type { PunctuationStep } from "./shared/bindings/PunctuationStep";
+import type { LocalModelKind } from "./shared/bindings/LocalModelKind";
+import type { PunctuationSteps } from "./shared/bindings/PunctuationSteps";
+import type { PunctuationStats } from "./shared/bindings/PunctuationStats";
 import type { RecognitionPath } from "./shared/bindings/RecognitionPath";
 import type { Recovery } from "./shared/bindings/Recovery";
 import type { SendMarks } from "./shared/bindings/SendMarks";
@@ -48,6 +53,28 @@ function escapeLine(stats: EscapeStats | undefined) {
   if (missed === 0) return null;
   return `入力の前にEscを返せなかった回数（${when(stats.since)} から）: 依頼を送れず ${stats.not_posted} / 0.2秒で返し終わらず ${stats.timed_out} / Windowsが解除を拒否 ${stats.unregister_failed}（返せた回数 ${stats.released}）`;
 }
+// Local-AI punctuation requests and what became of them (2026-12-13): where 。 is lost.
+function callsLine(calls: PunctuationCalls) {
+  return `頼んだ ${calls.asked} / 使えた ${calls.used} / 文字が変わり不採用 ${calls.changed} / 間に合わず ${calls.late} / その他の失敗 ${calls.failed}`;
+}
+const localModelLabels: Record<LocalModelKind, string> = { gemma3_4b: "gemma3:4b", qwen25_7b: "qwen2.5:7b", other: "その他のモデル" };
+// The two steps after a recording, with the model's loading (2026-12-14): which step a
+// slow first recording spent its time in.
+function stepLine(name: string, step: PunctuationStep) {
+  const sec = (ms: number) => (ms / 1000).toFixed(1);
+  const load = step.load_ms != null && step.load_ms >= 100 ? `、うちAIの読み込み ${sec(step.load_ms)}秒` : "";
+  const signed = (n: number) => (n >= 0 ? `+${n}` : `${n}`);
+  return `${name} ${sec(step.ms)}秒（頼んだ ${step.calls.asked} / 使えた ${step.calls.used}${load} · 「、」${signed(step.commas)} 「。」${signed(step.stops)}）`;
+}
+function stepsLine(steps: PunctuationSteps | null | undefined) {
+  if (!steps) return null;
+  const parts = [steps.fill && stepLine("句読点のない部分を補う", steps.fill), steps.judge && stepLine("文の終わりの判断", steps.judge)].filter(Boolean);
+  return parts.length ? parts.join(" · ") : null;
+}
+function punctuationStatsLine(stats: PunctuationStats | undefined) {
+  if (!stats || stats.since === 0) return null;
+  return `AIによる句読点の集計（${when(stats.since)} から、${stats.recordings} 回の録音）: ${callsLine(stats.calls)}`;
+}
 // Errors after the first fatal one, which alone decides the kind (C3-07).
 const laterFaults = (count: number | undefined) => count ? ` / その後のエラー ${count} 回` : "";
 // Wall-clock times of the kept records, in the PC's own time zone.
@@ -79,8 +106,11 @@ function slowLine(record: SlowRecord) {
   if (record.gpu) parts.push(`GPU空き ${((record.gpu.total_mb - record.gpu.used_mb) / 1024).toFixed(1)} GB${record.gpu.ollama ? "（Ollama使用中）" : ""}`);
   if (record.retry_ms != null) parts.push(`再準備 ${seconds(record.retry_ms)}`);
   if (record.punctuation_ms != null) parts.push(`句読点 ${seconds(record.punctuation_ms)}`);
+  if (record.punctuation_calls?.asked) parts.push(`AIの句読点: ${callsLine(record.punctuation_calls)}`);
+  const recordSteps = stepsLine(record.punctuation_steps);
+  if (recordSteps) parts.push(recordSteps);
   if (record.polish_ms != null) parts.push(`整形 ${seconds(record.polish_ms)}`);
-  if (record.local_ai) parts.push("PC内のAIを使う設定");
+  if (record.local_ai) parts.push(`PC内のAIを使う設定${record.local_model_kind ? `（${localModelLabels[record.local_model_kind]}）` : ""}`);
   if (record.cloud_fallback) parts.push(`クラウドで認識できず（${cloudFallbackLabels[record.cloud_fallback] ?? record.cloud_fallback}）`);
   const localUsed = localUsedLine(record.local_used);
   if (localUsed) parts.push(localUsed);
@@ -258,6 +288,8 @@ export function diagnosticsText(snapshot: DiagnosticsSnapshot | null): string {
   }
   const escape = escapeLine(snapshot.escape);
   if (escape) lines.push("", escape);
+  const punctuation = punctuationStatsLine(snapshot.punctuation);
+  if (punctuation) lines.push("", punctuation);
   if (empty && empty.attempt !== latest?.attempt) {
     lines.push("", `最後に文字にならなかった録音（試行 ${empty.attempt}）${empty.loudness ? `: ${loudnessLine(empty.loudness)}` : ""}`);
   }
@@ -280,6 +312,9 @@ export function diagnosticsText(snapshot: DiagnosticsSnapshot | null): string {
     if (latest.stream_failure) lines.push(`話しながらの認識をやめた理由: ${streamFailureLabels[latest.stream_failure] ?? latest.stream_failure}`);
     if (latest.tentative_previews) lines.push(`仮の表示: ${latest.tentative_previews} 回 / 最も遅い回 ${seconds(latest.tentative_max_ms)}`);
     if (latest.punctuation) lines.push(`AIによる句読点: ${latest.punctuation === "drafted" ? "使用" : polishLabels[latest.punctuation]}`);
+    if (latest.punctuation_calls?.asked) lines.push(`AIによる句読点の内訳: ${callsLine(latest.punctuation_calls)}`);
+    const latestSteps = stepsLine(latest.punctuation_steps);
+    if (latestSteps) lines.push(`AIによる句読点の段階: ${latestSteps}`);
     if (latest.polish) lines.push(`整形モード: ${polishLabels[latest.polish]}`);
     // The service only: the model is a name typed in the settings (review 2026-12-09, C2-10).
     for (const draft of latest.cloud_drafts ?? []) lines.push(`外部AI ${service(draft.service)}${draft.fallback ? "（遅いため頼み直し）" : ""}: ${draft.ok ? seconds(draft.ms) : `失敗（${seconds(draft.ms)}）`}`);
@@ -374,6 +409,9 @@ export function DiagnosticsPanel({ snapshot }: { snapshot: DiagnosticsSnapshot |
     {escapeLine(snapshot?.escape) && <div className="diagnostic-summary">
       <Help as="p" className="detail" title={escapeLine(snapshot?.escape)}>入力はそのまま行っています。Escが入力先のアプリで効かないときの手がかりです。</Help>
     </div>}
+    {punctuationStatsLine(snapshot?.punctuation) && <div className="diagnostic-summary">
+      <Help as="p" className="detail" title={punctuationStatsLine(snapshot?.punctuation)}>PC内のAIに句読点を頼んだ回数と、その答えを使えたかの数字だけです（文章は残しません）。使えなかった回は規則で補っています。起動し直しても残ります。</Help>
+    </div>}
     <MemoryApps />
     {empty && empty.attempt !== latest?.attempt && <div className="diagnostic-error" role="status">
       <p>最後に文字にならなかった録音 · 試行 {empty.attempt}</p>
@@ -409,6 +447,8 @@ export function DiagnosticsPanel({ snapshot }: { snapshot: DiagnosticsSnapshot |
         : "なし（読み取れないアプリか、用語集・辞書の言葉が画面になかった）"}</p>}
       {latest.screen_chars != null && <p className="detail">整形のAIに参考として渡した画面の文字: {latest.screen_chars} 字</p>}
       {latest.punctuation && <p className="detail">AIによる句読点: {latest.punctuation === "drafted" ? "使用" : `${polishLabels[latest.punctuation]}（規則で補った）`}</p>}
+      {latest.punctuation_calls?.asked ? <p className="detail">AIによる句読点の内訳: {callsLine(latest.punctuation_calls)}</p> : null}
+      {stepsLine(latest.punctuation_steps) && <p className="detail">AIによる句読点の段階: {stepsLine(latest.punctuation_steps)}</p>}
       {latest.polish && <p className="detail">整形モード: {polishLabels[latest.polish]}{latest.polish !== "drafted" && latest.polish !== "cancelled" && "（元の文を入力）"}</p>}
       {latest.cloud_drafts?.map((draft) => <p className="detail" key={`${draft.service}/${draft.model}`}>
         外部AI · {service(draft.service)} {draft.model}{draft.fallback ? "（遅いため頼み直し）" : ""}: {draft.ok ? seconds(draft.ms) : `失敗（${seconds(draft.ms)}）`}</p>)}
