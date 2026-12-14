@@ -139,8 +139,9 @@ cloud_model: string | null,
  */
 cloud_attempts: Array<CloudTrace> | null, 
 /**
- * Cloud mode: this PC recognized the recording alongside the cloud and its result
- * was used (true), or the cloud's was (false). None: this PC was not asked.
+ * Cloud mode: this PC recognized the recording too (at once or a few seconds later)
+ * and its result was used (true), or the cloud's was (false). None: this PC was not
+ * asked, or no result was used (both failed, cancelled; review 2026-12-14, C4-09).
  */
 local_used: boolean | null, 
 /**

@@ -260,11 +260,15 @@ impl HotkeyService {
                                 ) != 0
                             };
                         } else if !wanted && escape {
-                            if !unregister(ESCAPE_ID) {
+                            // Refused: Esc is still ours. It stays held (and is asked
+                            // back again), and the refusal stays noted until counted
+                            // (review 2026-12-14, C4-03/A4-01).
+                            if unregister(ESCAPE_ID) {
+                                escape = false;
+                            } else {
                                 ESCAPE_UNREGISTER_FAILED
                                     .store(true, std::sync::atomic::Ordering::Release);
                             }
-                            escape = false;
                         }
                         ESCAPE.store(
                             match (wanted, escape) {
@@ -342,26 +346,31 @@ impl HotkeyService {
     /// Returns how it went, for the diagnostics; None when Esc was already given back
     /// and no request was waiting. Input goes ahead either way: the failures are counted
     /// first, to see whether they happen at all (review 2026-12-10, C3-02).
+    ///
+    /// A refusal is counted even when it answered an earlier request (the one sent as
+    /// text delivery began) or a retry then succeeded: it stays noted until read here
+    /// (review 2026-12-14, C4-03/A4-01).
     pub fn release_escape_now(&self) -> Option<crate::diagnostics::EscapeRelease> {
         use crate::diagnostics::EscapeRelease;
         use std::sync::atomic::Ordering;
+        let refused_before = || ESCAPE_UNREGISTER_FAILED.swap(false, Ordering::AcqRel);
         if self.escape() == ESCAPE_RELEASED && ESCAPE_PENDING.load(Ordering::Acquire) == 0 {
-            return None;
+            return refused_before().then_some(EscapeRelease::UnregisterFailed);
         }
-        ESCAPE_UNREGISTER_FAILED.store(false, Ordering::Release);
         if !self.set_escape(false) {
+            refused_before();
             return Some(EscapeRelease::NotPosted);
         }
-        // Released, and every request before this one handled (the release is last).
-        let done =
-            || self.escape() == ESCAPE_RELEASED && ESCAPE_PENDING.load(Ordering::Acquire) == 0;
+        // Every request handled (this release is the last one).
+        let handled = || ESCAPE_PENDING.load(Ordering::Acquire) == 0;
         let until = Instant::now() + Duration::from_millis(200);
-        while !done() && Instant::now() < until {
+        while !handled() && Instant::now() < until {
             thread::sleep(Duration::from_millis(2));
         }
-        Some(if !done() {
+        let refused = refused_before();
+        Some(if !handled() {
             EscapeRelease::TimedOut
-        } else if ESCAPE_UNREGISTER_FAILED.load(Ordering::Acquire) {
+        } else if refused || self.escape() != ESCAPE_RELEASED {
             EscapeRelease::UnregisterFailed
         } else {
             EscapeRelease::Released

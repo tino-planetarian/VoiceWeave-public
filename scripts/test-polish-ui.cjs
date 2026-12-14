@@ -56,7 +56,7 @@ test('compose mode shows its key, clash and clipboard note', () => {
 
 test('explanations are folded behind a button and stay in the page for reading aloud once opened', () => {
   const html = renderToStaticMarkup(React.createElement(help.Help, null, '説明の文'));
-  assert.match(html, /<button type="button" class="help-toggle" aria-expanded="false" aria-controls="([^"]+)">詳しく ▾<\/button>/);
+  assert.match(html, /<button type="button" id="[^"]+" class="help-toggle" aria-expanded="false" aria-controls="([^"]+)">詳しく ▾<\/button>/);
   const id = html.match(/aria-controls="([^"]+)"/)[1];
   assert.match(html, new RegExp(`<div id="${id}" class="detail help-body" hidden="">説明の文</div>`));
   // What leaves the PC or must be read before sending is not folded.
@@ -65,7 +65,12 @@ test('explanations are folded behind a button and stay in the page for reading a
   assert.match(panelHtml, /<p class="detail">外部のAIを選ぶと/);
   // With a title, the button sits on the title's line instead of a line of its own.
   const titled = renderToStaticMarkup(React.createElement(help.Help, { as: 'h3', title: '見出し' }, '説明'));
-  assert.match(titled, /^<h3 class="help-head"><span class="help-title">見出し<\/span><button type="button" class="help-toggle"[^>]*>詳しく ▾<\/button><\/h3><div [^>]*class="detail help-body" hidden="">説明<\/div>$/);
-  assert.match(panelHtml, /<legend class="help-head"><span class="help-title">整形モードで録音するショートカット<\/span><button/);
+  assert.match(titled, /^<h3 class="help-head"><span id="[^"]+" class="help-title">見出し<\/span><button type="button" id="[^"]+" class="help-toggle"[^>]*>詳しく ▾<\/button><\/h3><div [^>]*class="detail help-body" hidden="">説明<\/div>$/);
+  assert.match(panelHtml, /<legend class="help-head"><span id="[^"]+" class="help-title">整形モードで録音するショートカット<\/span><button/);
+  // The section's name is the title alone; the button is named after its title
+  // (review 2026-12-14, A4-06/C4-13).
+  const named = renderToStaticMarkup(React.createElement(help.Help, { as: 'h2', id: 'polish-title', title: '整形' }, '説明'));
+  assert.match(named, /<span id="polish-title" class="help-title">整形<\/span><button type="button" id="([^"]+)" class="help-toggle" aria-expanded="false" aria-controls="[^"]+" aria-labelledby="polish-title \1">/);
+  assert.doesNotMatch(named, /<h2 id=/);
 });
 

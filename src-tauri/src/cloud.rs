@@ -830,15 +830,18 @@ fn multipart(boundary: &str, fields: &[(&str, &str)], audio: &[u8]) -> Vec<u8> {
 ///
 /// `traces` gets one entry per request as it goes, so a caller that stops waiting can
 /// still see where the request was.
+///
+/// `abandoned` is asked right before each request: after Esc, a model that turned the
+/// first request down is not sent the voice again (review 2026-12-14, C4-01).
 pub fn transcribe(
     samples: &[f32],
     hints: &[String],
     english: bool,
     traces: &Mutex<Vec<std::sync::Arc<Mutex<CloudTrace>>>>,
+    abandoned: &dyn Fn() -> bool,
 ) -> Result<(String, &'static str), CloudError> {
     let key = load_key(Provider::Groq).ok_or(CloudError::NoKey)?;
-    let mut result = Err(CloudError::Rejected);
-    for model in TRANSCRIBE_MODELS {
+    each_model(&TRANSCRIBE_MODELS, abandoned, |model| {
         let trace = std::sync::Arc::new(Mutex::new(CloudTrace {
             model: model.to_owned(),
             ..Default::default()
@@ -846,9 +849,23 @@ pub fn transcribe(
         if let Ok(mut traces) = traces.lock() {
             traces.push(trace.clone());
         }
-        result =
-            transcribe_with(&key, model, samples, hints, english, &trace).map(|text| (text, model));
-        if result != Err(CloudError::Rejected) {
+        transcribe_with(&key, model, samples, hints, english, &trace)
+    })
+}
+
+/// Try the models in turn while one turns the request down, unless abandoned first.
+fn each_model<T>(
+    models: &[&'static str],
+    abandoned: &dyn Fn() -> bool,
+    mut send: impl FnMut(&'static str) -> Result<T, CloudError>,
+) -> Result<(T, &'static str), CloudError> {
+    let mut result = Err(CloudError::Rejected);
+    for &model in models {
+        if abandoned() {
+            break;
+        }
+        result = send(model).map(|answer| (answer, model));
+        if !matches!(result, Err(CloudError::Rejected)) {
             break;
         }
     }
@@ -991,7 +1008,7 @@ mod tests {
         for round in 0..rounds {
             let traces = Mutex::new(Vec::new());
             let started = Instant::now();
-            let result = transcribe(&tone, &[], false, &traces);
+            let result = transcribe(&tone, &[], false, &traces, &|| false);
             let steps: Vec<CloudTrace> = traces
                 .lock()
                 .unwrap()
@@ -1141,6 +1158,32 @@ mod tests {
         let cut = prompt(&many);
         assert!(cut.chars().count() <= PROMPT_CHARS && cut.ends_with(char::is_numeric));
         let body = multipart("B", &[("model", TRANSCRIBE_MODELS[0])], b"WAV");
+        // A model that turns the request down is followed by the next one, unless the
+        // recording was cancelled meanwhile (review 2026-12-14, C4-01).
+        let sent = std::cell::RefCell::new(Vec::new());
+        let cancelled = std::cell::Cell::new(false);
+        let result = each_model(&["a", "b", "c"], &|| cancelled.get(), |model| {
+            sent.borrow_mut().push(model);
+            cancelled.set(true);
+            Err::<(), _>(CloudError::Rejected)
+        });
+        assert_eq!(*sent.borrow(), ["a"]);
+        assert_eq!(result, Err(CloudError::Rejected));
+        sent.borrow_mut().clear();
+        let result = each_model(&["a", "b"], &|| false, |model| {
+            sent.borrow_mut().push(model);
+            if model == "a" {
+                Err(CloudError::Rejected)
+            } else {
+                Ok(7)
+            }
+        });
+        assert_eq!(result, Ok((7, "b")));
+        assert_eq!(*sent.borrow(), ["a", "b"]);
+        assert_eq!(
+            each_model(&["a"], &|| true, |_| Ok(1)),
+            Err(CloudError::Rejected)
+        );
         let text = String::from_utf8(body).unwrap();
         assert!(text.starts_with("--B\r\nContent-Disposition: form-data; name=\"model\""));
         assert!(text.ends_with("WAV\r\n--B--\r\n"));

@@ -19,4 +19,9 @@ late: number,
 /**
  * Any other failure (not reachable, an error, an empty answer).
  */
-failed: number, };
+failed: number, 
+/**
+ * Not sent, not in `asked`: too little of the time limit was left for an answer that
+ * is used only whole (the sentence-end judging, from 0.3.25).
+ */
+skipped: number, };

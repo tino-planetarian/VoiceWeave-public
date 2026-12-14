@@ -231,6 +231,64 @@ async fn nothing_is_typed_when_the_screen_locks_right_after_the_key() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_wake_up_right_after_the_key_records_nothing() {
+    let harness = Harness::start().await;
+    harness.press_record().await;
+    // Woken from sleep (the screen is not locked) while the key is on its way: its stop
+    // may come before the key, and the key then starts nothing (review 2026-12-14, A4-03).
+    assert!(harness.pipeline.keep_after_lock_for(&harness.app(), true));
+    harness.wait_for(IDLE).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(harness.phase(), IDLE);
+    assert!(harness
+        .fake
+        .delivered()
+        .iter()
+        .all(|delivered| !delivered.typed));
+    harness.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_re_paste_asked_for_before_a_lock_is_not_typed_after_it() {
+    let harness = Harness::start().await;
+    harness.record().await;
+    harness.press_record().await;
+    assert_eq!(harness.delivered(1).await, vec![typed()]);
+    // A re-paste taken before the lock (or a wake-up) and handled after it, as when it
+    // waited for the recognizer (review 2026-12-14, C4-04).
+    let generation = harness.pipeline.cancellation().load(Ordering::Acquire);
+    assert!(!harness.pipeline.keep_after_lock_for(&harness.app(), true));
+    harness
+        .send(PipelineCommand::Hotkey(
+            HotkeyEvent::Repaste,
+            Some(Target::fake()),
+            generation,
+            Instant::now(),
+        ))
+        .await;
+    harness
+        .wait_until("the refused re-paste", |harness| {
+            harness
+                .fake
+                .notices()
+                .contains(&"再貼り付けを取り消しました".to_owned())
+        })
+        .await;
+    assert_eq!(harness.fake.delivered().len(), 1);
+    // On the lock screen the key types nothing.
+    harness.lock();
+    harness.pipeline.dispatch_to(
+        &harness.app(),
+        HotkeyEvent::Repaste,
+        || Some(Target::fake()),
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(harness.fake.delivered().len(), 1);
+    harness.unlock();
+    harness.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_second_press_while_starting_does_not_begin_another_session() {
     let harness = Harness::start().await;
     let before = harness.pipeline.session.current();
@@ -262,6 +320,27 @@ async fn esc_held_by_another_program_all_along_is_told_once_the_recording_ends()
     harness.press_record().await;
     assert_eq!(harness.delivered(1).await, vec![typed()]);
     assert!(warned_about_escape(&harness));
+    harness.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn esc_windows_did_not_give_back_is_asked_back_again() {
+    let harness = Harness::start().await;
+    harness.fake.escape_kept.store(true, Ordering::Release);
+    harness.record().await;
+    harness.press_record().await;
+    assert_eq!(harness.delivered(1).await, vec![typed()]);
+    // Still ours after the text: given back again each second (review 2026-12-14,
+    // C4-03/A4-01), not only at the next recording.
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let after = harness.fake.escape_and_delivery();
+    let delivered = after.iter().position(Option::is_none).expect("delivered");
+    assert!(after[delivered + 1..].contains(&Some(false)));
+    harness.fake.escape_kept.store(false, Ordering::Release);
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
+    let settled = harness.fake.escape_and_delivery().len();
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
+    assert_eq!(harness.fake.escape_and_delivery().len(), settled);
     harness.finish().await;
 }
 

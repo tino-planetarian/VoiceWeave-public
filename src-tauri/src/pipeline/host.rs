@@ -78,6 +78,7 @@ impl App {
             #[cfg(test)]
             App::Fake(fake) => {
                 fake.record("escape", &wanted);
+                fake.escape_on.store(wanted, Ordering::Release);
                 true
             }
         }
@@ -94,14 +95,19 @@ impl App {
         }
     }
 
-    /// Esc is taken as the cancel key. A test: whenever another program does not hold it.
+    /// Esc is taken as the cancel key. A test: asked for (or not given back) and not held
+    /// by another program.
     pub(crate) fn escape_held(&self) -> bool {
         match self {
             App::Tauri(_) => self
                 .hotkeys()
                 .is_some_and(|service| service.escape() == crate::hotkeys::ESCAPE_HELD),
             #[cfg(test)]
-            App::Fake(fake) => !fake.escape_refused.load(Ordering::Acquire),
+            App::Fake(fake) => {
+                !fake.escape_refused.load(Ordering::Acquire)
+                    && (fake.escape_on.load(Ordering::Acquire)
+                        || fake.escape_kept.load(Ordering::Acquire))
+            }
         }
     }
 

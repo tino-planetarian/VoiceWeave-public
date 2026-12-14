@@ -262,8 +262,11 @@ pub(super) async fn recognize_cloud_first(
             let traces = traces.clone();
             let abandoned = abandoned.clone();
             tokio::task::spawn_blocking(move || {
-                (!abandoned.is_set())
-                    .then(|| crate::cloud::transcribe(&samples, &cloud_hints, english, &traces))
+                (!abandoned.is_set()).then(|| {
+                    crate::cloud::transcribe(&samples, &cloud_hints, english, &traces, &|| {
+                        abandoned.is_set()
+                    })
+                })
             })
         };
         let mut skipped = false;
@@ -400,24 +403,16 @@ pub(super) async fn recognize_cloud_first(
             Some(error),
             Some(true),
         ),
+        // Both failed: no result was used (review 2026-12-14, C4-09).
         End::Failed(local, error) => (
             Transcription::Completed(Err(local)),
             None,
             Some(error),
-            Some(true),
+            None,
         ),
-        End::Cancelled => (
-            Transcription::Cancelled,
-            None,
-            None,
-            local_asked.then_some(false),
-        ),
-        End::Disconnected => (
-            Transcription::Disconnected,
-            None,
-            None,
-            local_asked.then_some(false),
-        ),
+        // Nothing used: not "the cloud's result" (C4-09).
+        End::Cancelled => (Transcription::Cancelled, None, None, None),
+        End::Disconnected => (Transcription::Disconnected, None, None, None),
     };
     CloudOutcome {
         transcription,

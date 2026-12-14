@@ -55,7 +55,9 @@ function escapeLine(stats: EscapeStats | undefined) {
 }
 // Local-AI punctuation requests and what became of them (2026-12-13): where 。 is lost.
 function callsLine(calls: PunctuationCalls) {
-  return `頼んだ ${calls.asked} / 使えた ${calls.used} / 文字が変わり不採用 ${calls.changed} / 間に合わず ${calls.late} / その他の失敗 ${calls.failed}`;
+  // Not sent for lack of time (0.3.25): only when it happened.
+  const skipped = calls.skipped ? ` / 時間が足りず送らず ${calls.skipped}` : "";
+  return `頼んだ ${calls.asked} / 使えた ${calls.used} / 文字が変わり不採用 ${calls.changed} / 間に合わず ${calls.late} / その他の失敗 ${calls.failed}${skipped}`;
 }
 const localModelLabels: Record<LocalModelKind, string> = { gemma3_4b: "gemma3:4b", qwen25_7b: "qwen2.5:7b", other: "その他のモデル" };
 // The two steps after a recording, with the model's loading (2026-12-14): which step a
@@ -64,6 +66,7 @@ function stepLine(name: string, step: PunctuationStep) {
   const sec = (ms: number) => (ms / 1000).toFixed(1);
   const load = step.load_ms != null && step.load_ms >= 100 ? `、うちAIの読み込み ${sec(step.load_ms)}秒` : "";
   const signed = (n: number) => (n >= 0 ? `+${n}` : `${n}`);
+  if (step.calls.asked === 0 && step.calls.skipped) return `${name}（時間が足りず送らず）`;
   return `${name} ${sec(step.ms)}秒（頼んだ ${step.calls.asked} / 使えた ${step.calls.used}${load} · 「、」${signed(step.commas)} 「。」${signed(step.stops)}）`;
 }
 function stepsLine(steps: PunctuationSteps | null | undefined) {
@@ -85,7 +88,7 @@ function errorLine(record: { at: number; earlier_run: boolean; report: FailureRe
   const position = report.fault_position ? ` · 録音開始から ${(report.fault_position.audio_ms / 1000).toFixed(2)} 秒${laterFaults(report.fault_position.later_faults)}` : "";
   const memory = report.memory ? ` · メモリ ${report.memory.load_percent}%（仮想 ${report.memory.commit_percent}%）` : "";
   const cloud = [
-    report.cloud_fallback ? `クラウドで認識できず（${cloudFallbackLabels[report.cloud_fallback] ?? report.cloud_fallback}）` : null,
+    report.cloud_fallback ? fallbackText(report.cloud_fallback) : null,
     ...(report.cloud_attempts ?? []).map((trace, index) => `クラウドの通信 ${index + 1}: ${cloudAttemptLine(trace)}`),
   ].filter(Boolean).map((part) => ` · ${part}`).join("");
   return `${when(record.at)}${runLabel(record.earlier_run)} 試行 ${report.attempt}: ${stageLabels[report.stage] ?? report.stage} / ${report.code}${report.backend_kind ? ` / ${report.backend_kind}` : ""}${position}${memory}${cloud}`;
@@ -111,7 +114,7 @@ function slowLine(record: SlowRecord) {
   if (recordSteps) parts.push(recordSteps);
   if (record.polish_ms != null) parts.push(`整形 ${seconds(record.polish_ms)}`);
   if (record.local_ai) parts.push(`PC内のAIを使う設定${record.local_model_kind ? `（${localModelLabels[record.local_model_kind]}）` : ""}`);
-  if (record.cloud_fallback) parts.push(`クラウドで認識できず（${cloudFallbackLabels[record.cloud_fallback] ?? record.cloud_fallback}）`);
+  if (record.cloud_fallback) parts.push(fallbackText(record.cloud_fallback));
   const localUsed = localUsedLine(record.local_used);
   if (localUsed) parts.push(localUsed);
   (record.cloud_attempts ?? []).forEach((trace, index) => parts.push(`クラウドの通信 ${index + 1}: ${cloudAttemptLine(trace)}`));
@@ -167,8 +170,15 @@ function cloudAttemptLine(trace: CloudTrace) {
   const stop = trace.stopped_in ? `（${cloudStepLabels[trace.stopped_in]}で${trace.abandoned ? "止まったまま" : "失敗"}${trace.error_code != null ? ` · エラー ${trace.error_code}` : ""}）` : "";
   return parts.join(" · ") + stop + marksLine(trace.marks);
 }
+// Why this PC's result went in. Taking this PC's result first is not a cloud failure
+// (review 2026-12-14, C4-09).
+function fallbackText(reason: CloudError) {
+  const label = cloudFallbackLabels[reason] ?? reason;
+  return reason === "late" ? `${label}（クラウドの返事を待たず）` : `クラウドで認識できず（${label}）`;
+}
 function localUsedLine(used: boolean | null | undefined) {
-  return used == null ? null : used ? "このPCでも同時に認識し、その結果を使用" : "このPCでも同時に認識（クラウドの結果を使用）";
+  // "At once" was not always true: this PC may start a few seconds later (C4-09).
+  return used == null ? null : used ? "このPCでも認識し、その結果を使用" : "このPCでも認識（クラウドの結果を使用）";
 }
 function loudnessLine(loudness: Loudness) {
   const verdict = loudness.peak_db <= -50 ? "（ほぼ無音: マイクの選択・音量・ミュートを確認）"
@@ -299,7 +309,7 @@ export function diagnosticsText(snapshot: DiagnosticsSnapshot | null): string {
     if (capture) lines.push(capture);
     if (latest.recovery) lines.push(recoveryLabels[latest.recovery]);
     if (latest.device) lines.push(`認識に使った装置: ${latest.device === "cloud" ? "クラウド" : latest.device === "cuda" ? "GPU" : "CPU"}`);
-    if (latest.cloud_fallback) lines.push(`クラウドで認識できず（${cloudFallbackLabels[latest.cloud_fallback] ?? latest.cloud_fallback}）、PCで認識`);
+    if (latest.cloud_fallback) lines.push(`${fallbackText(latest.cloud_fallback)}、PCで認識`);
     const localUsed = localUsedLine(latest.local_used);
     if (localUsed) lines.push(localUsed);
     (latest.cloud_attempts ?? []).forEach((trace, index) => lines.push(`クラウドの通信 ${index + 1}: ${cloudAttemptLine(trace)}`));
@@ -379,7 +389,7 @@ export function DiagnosticsPanel({ snapshot }: { snapshot: DiagnosticsSnapshot |
     <summary><span>速度・エラー診断</span><CopyDiagnostics snapshot={snapshot} /></summary>
     {/* Scrolls inside its own box, so opening it does not lengthen the window. */}
     <div className="diagnostics-body">
-    <Help as="p" className="detail" title="処理時間・エラー・件数の数字だけを記録します（音声・認識本文は含みません）。">最近のエラーと遅かった回（各5件まで）と音切れの集計は、起動し直しても残ります。そのほかはアプリ終了時に消えます。</Help>
+    <Help as="p" className="detail" title="処理時間・エラー・件数の数字だけを記録します（音声・認識本文は含みません）。">最近のエラーと遅かった回（各5件まで）、音切れの集計、入力前のEscの返却とAIの句読点の回数は、起動し直しても残ります。そのほかはアプリ終了時に消えます。</Help>
     {snapshot?.history_problem && <p className="detail" role="status">{historyProblemLabels[snapshot.history_problem]}</p>}
     {snapshot?.summary && <SummaryView summary={snapshot.summary} />}
     {failure && <div className="diagnostic-error" role="status">
@@ -424,7 +434,7 @@ export function DiagnosticsPanel({ snapshot }: { snapshot: DiagnosticsSnapshot |
       {captureLine(latest) && <p className="detail">{captureLine(latest)}</p>}
       {latest.recovery && <p className="detail">{recoveryLabels[latest.recovery]}</p>}
       {latest.device && <p className="detail">認識に使った装置: {latest.device === "cloud" ? `クラウド（Groq${latest.cloud_model ? ` · ${latest.cloud_model}` : ""}）` : latest.device === "cuda" ? "GPU" : "CPU（GPUを使えず、認識が遅くなります）"}</p>}
-      {latest.cloud_fallback && <p className="detail">クラウドで認識できず（{cloudFallbackLabels[latest.cloud_fallback] ?? latest.cloud_fallback}）、このPCで認識しました</p>}
+      {latest.cloud_fallback && <p className="detail">{fallbackText(latest.cloud_fallback)}、このPCで認識しました</p>}
       {localUsedLine(latest.local_used) && <p className="detail">{localUsedLine(latest.local_used)}</p>}
       {(latest.cloud_attempts ?? []).map((trace, index) => <p className="detail" key={`cloud-${index}`}>クラウドの通信 {index + 1}: {cloudAttemptLine(trace)}</p>)}
       {latest.gpu && <p className="detail">録音中のGPUメモリ: {gpuLine(latest.gpu)}</p>}

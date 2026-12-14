@@ -32,6 +32,10 @@ pub(crate) struct FakeApp {
     pub(crate) locked: AtomicBool,
     /// Another program holds Esc.
     pub(crate) escape_refused: AtomicBool,
+    /// Esc was last asked for (true) or given back (false).
+    pub(crate) escape_on: AtomicBool,
+    /// Windows refuses to take Esc back from this app.
+    pub(crate) escape_kept: AtomicBool,
     events: Mutex<Vec<(String, serde_json::Value)>>,
     delivered: Mutex<Vec<Delivered>>,
     folder: PathBuf,
@@ -77,6 +81,8 @@ impl FakeApp {
             },
             locked: AtomicBool::new(false),
             escape_refused: AtomicBool::new(false),
+            escape_on: AtomicBool::new(false),
+            escape_kept: AtomicBool::new(false),
             events: Mutex::new(Vec::new()),
             delivered: Mutex::new(Vec::new()),
             folder,

@@ -342,8 +342,9 @@ pub struct AttemptReport {
     /// Each cloud recognition request's steps and times (cloud mode), also when this PC's
     /// result was used: where a slow or failed request stopped.
     pub cloud_attempts: Option<Vec<crate::cloud::CloudTrace>>,
-    /// Cloud mode: this PC recognized the recording alongside the cloud and its result
-    /// was used (true), or the cloud's was (false). None: this PC was not asked.
+    /// Cloud mode: this PC recognized the recording too (at once or a few seconds later)
+    /// and its result was used (true), or the cloud's was (false). None: this PC was not
+    /// asked, or no result was used (both failed, cancelled; review 2026-12-14, C4-09).
     pub local_used: Option<bool>,
     /// The recording stopped at a gap in the audio (an Xrun after the start).
     pub audio_gap: Option<bool>,
@@ -625,6 +626,10 @@ pub struct PunctuationCalls {
     /// Any other failure (not reachable, an error, an empty answer).
     #[serde(default)]
     pub failed: u64,
+    /// Not sent, not in `asked`: too little of the time limit was left for an answer that
+    /// is used only whole (the sentence-end judging, from 0.3.25).
+    #[serde(default)]
+    pub skipped: u64,
 }
 
 impl PunctuationCalls {
@@ -647,6 +652,7 @@ impl PunctuationCalls {
         self.changed += other.changed;
         self.late += other.late;
         self.failed += other.failed;
+        self.skipped += other.skipped;
     }
 }
 
@@ -1120,7 +1126,10 @@ impl DiagnosticsStore {
         }
         let now = unix_now();
         state.snapshot.gaps.count(&report, now);
-        if let Some(calls) = report.punctuation_calls.filter(|calls| calls.asked > 0) {
+        if let Some(calls) = report
+            .punctuation_calls
+            .filter(|calls| calls.asked > 0 || calls.skipped > 0)
+        {
             let stats = &mut state.snapshot.punctuation;
             if stats.since == 0 {
                 stats.since = now;
@@ -1394,6 +1403,8 @@ mod tests {
         calls.note::<String>(Some(&Err(crate::polish::PolishError::Changed)));
         calls.note::<String>(None);
         calls.note::<String>(Some(&Err(crate::polish::PolishError::Unreachable)));
+        // Not sent for lack of time: kept apart from the requests (0.3.25).
+        calls.skipped = 1;
         assert_eq!(
             (
                 calls.asked,

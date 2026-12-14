@@ -19,6 +19,8 @@ pub(super) struct PipelineContext<'a> {
     pub(super) compose: Option<ComposeSession>,
     /// Set when this recording was started with the English shortcut.
     pub(super) english: bool,
+    /// The local AI was to punctuate this recording when it started (and was loaded).
+    pub(super) ai_punctuation: bool,
     /// Parts already recognized while the user was speaking.
     pub(super) stream: Option<crate::streaming::StreamState>,
     /// What the screen showed when the recording started (that option only).
@@ -45,6 +47,7 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
         polish,
         compose,
         english,
+        ai_punctuation: ai_punctuation_planned,
         stream,
         screen,
         session,
@@ -480,8 +483,15 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
             // per part held up recognition while speaking, and judged without context).
             // Polishing rewrites the text anyway and skips it (one model on the GPU at a
             // time).
-            let ai_punctuation =
-                punctuation_settings_gated(app, true).filter(|_| polish.is_none() && !english);
+            // VOICEWEAVE_PUNCTUATION=off (for before/after comparisons) turns off the local
+            // AI's punctuation too, not only the rules after it (review 2026-12-14, C4-12).
+            // The tidying of marks and the closing 。 stay.
+            let ai_punctuation = punctuation_settings_gated(app, true).filter(|_| {
+                ai_punctuation_planned
+                    && polish.is_none()
+                    && !english
+                    && std::env::var("VOICEWEAVE_PUNCTUATION").as_deref() != Ok("off")
+            });
             let transcription = match (transcription, streamed.as_ref()) {
                 (Transcription::Completed(Ok(mut result)), Some(stream)) => {
                     result.text = format!("{}{}", stream.text(), result.text);
@@ -609,46 +619,15 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                     // ever change.
                     let with_terms = match ai_punctuation {
                         Some(punctuation) => {
-                            let started = Instant::now();
-                            let job = spawn_punctuation(app, punctuation, with_terms.clone());
-                            // Esc does not wait for the local AI: the cancel is taken below,
-                            // before the text becomes the last result (review 2026-12-10,
-                            // A3-04). An answer after that is thrown away.
-                            while !job.is_finished()
-                                && cancellation.load(Ordering::Acquire) == expected_generation
-                            {
-                                tokio::time::sleep(Duration::from_millis(20)).await;
-                            }
-                            let answer = if job.is_finished() {
-                                job.join().ok()
-                            } else {
-                                None
-                            };
-                            if let Some(metrics) = metrics.as_mut() {
-                                let calls = answer.as_ref().map(|(_, calls, _)| *calls);
-                                if calls.is_none_or(|calls| calls.asked > 0) {
-                                    metrics.report.timings.punctuation_ms =
-                                        Some(diagnostics::elapsed_ms(started));
-                                }
-                                metrics.report.punctuation = match calls {
-                                    None => Some(crate::polish::PolishResult::Cancelled),
-                                    Some(calls) if calls.asked == 0 => None,
-                                    Some(calls) if calls.used > 0 => {
-                                        Some(crate::polish::PolishResult::Drafted)
-                                    }
-                                    Some(calls) if calls.late > 0 => {
-                                        Some(crate::polish::PolishResult::Timeout)
-                                    }
-                                    Some(calls) if calls.changed > 0 => {
-                                        Some(crate::polish::PolishResult::Changed)
-                                    }
-                                    Some(_) => Some(crate::polish::PolishResult::BadResponse),
-                                };
-                                metrics.report.punctuation_calls = calls;
-                                metrics.report.punctuation_steps =
-                                    answer.as_ref().map(|(_, _, steps)| *steps);
-                            }
-                            answer.map(|(text, _, _)| text).unwrap_or(with_terms)
+                            punctuate_locally(
+                                app,
+                                punctuation,
+                                with_terms,
+                                cancellation,
+                                expected_generation,
+                                metrics,
+                            )
+                            .await
                         }
                         None => with_terms,
                     };
@@ -659,13 +638,17 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                     } else {
                         crate::postprocess::punctuate(&with_terms).text
                     };
-                    // No 、/。 at the start, none doubled where parts meet.
+                    // No 、/。 at the start, none doubled where parts meet; the user's
+                    // terms with a space keep it.
                     let final_text = if english {
                         final_text
                     } else {
-                        crate::postprocess::close_final(&crate::postprocess::tidy_marks(
-                            &final_text,
-                        ))
+                        crate::dictionary::keep_term_spaces(
+                            &crate::postprocess::close_final(&crate::postprocess::tidy_marks(
+                                &final_text,
+                            )),
+                            &dictionary,
+                        )
                     };
                     // A long transcript (not polished) is split into paragraphs before
                     // topic words; only blank lines are added.
@@ -682,6 +665,9 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                     // keeps the transcript; a cancel keeps it as the last result only.
                     let mut polish_cancelled = false;
                     let polishing = polish.is_some() && !final_text.trim().is_empty();
+                    // What a cancel during polishing keeps as the last result: the
+                    // transcript, never a draft (review 2026-12-14, C4-05).
+                    let transcript = final_text.clone();
                     let final_text = match polish {
                         Some(polish) if !final_text.trim().is_empty() => {
                             app.polishing();
@@ -694,7 +680,10 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                                 terms: crate::dictionary::terms(&dictionary),
                                 notes: crate::dictionary::notes(&dictionary),
                                 screen: screen.terms.clone(),
-                                screen_text: screen.excerpt.clone(),
+                                screen_text: super::compose::screen_excerpt_for(
+                                    &polish.provider,
+                                    &screen.excerpt,
+                                ),
                                 glossary: glossary_terms(app),
                                 compose: compose.is_some(),
                                 reference: compose
@@ -769,6 +758,18 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                             } else {
                                 drafted
                             };
+                            // Esc after the check above: the draft is neither kept for a
+                            // revision nor learned from (review 2026-12-14, C4-05).
+                            let drafted = match drafted {
+                                Ok(_)
+                                    if cancellation.load(Ordering::Acquire)
+                                        != expected_generation =>
+                                {
+                                    polish_cancelled = true;
+                                    Err(DraftError::Local(crate::polish::PolishError::Empty))
+                                }
+                                drafted => drafted,
+                            };
                             // The chosen cloud service was slow and the other one wrote the draft.
                             let backup_service = cloud_drafts
                                 .iter()
@@ -798,6 +799,10 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                             }
                             match drafted {
                                 Ok(text) => {
+                                    let writer = backup_service.as_deref().unwrap_or(&provider);
+                                    if writer == "local" {
+                                        super::compose::remember_local_draft(&text);
+                                    }
                                     // Kept for a spoken revision ("shorter") within minutes.
                                     if composing {
                                         // Under the service that wrote it: a text the
@@ -829,23 +834,45 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                                     }
                                     // The transcript goes in instead; a polish recording
                                     // skipped the AI punctuation, so add it now.
-                                    match punctuation_settings(app).filter(|_| !polish_cancelled) {
+                                    // Counted and finished like any recording:
+                                    // tidied, closed, paragraphs (review 2026-12-14,
+                                    // A4-05/C4-07).
+                                    match punctuation_settings(app)
+                                        .filter(|_| !polish_cancelled && !english)
+                                    {
                                         Some(punctuation) => {
-                                            let text = final_text.clone();
-                                            let job = spawn_punctuation(app, punctuation, text);
-                                            while !job.is_finished()
-                                                && cancellation.load(Ordering::Acquire)
-                                                    == expected_generation
-                                            {
-                                                tokio::time::sleep(Duration::from_millis(20)).await;
+                                            // The punctuation counts are this model's, not
+                                            // the polish model's (C4-07).
+                                            if let Some(metrics) = metrics.as_mut() {
+                                                metrics.report.local_model =
+                                                    Some(punctuation.model.clone());
                                             }
-                                            if job.is_finished() {
-                                                job.join()
-                                                    .ok()
-                                                    .map(|(text, _, _)| text)
-                                                    .unwrap_or(final_text)
+                                            let text = punctuate_locally(
+                                                app,
+                                                punctuation,
+                                                final_text.clone(),
+                                                cancellation,
+                                                expected_generation,
+                                                metrics,
+                                            )
+                                            .await;
+                                            let text = crate::dictionary::keep_term_spaces(
+                                                &crate::postprocess::close_final(
+                                                    &crate::postprocess::tidy_marks(
+                                                        &crate::postprocess::punctuate(&text).text,
+                                                    ),
+                                                ),
+                                                &dictionary,
+                                            );
+                                            if paragraphs_enabled(app) {
+                                                let (split, breaks) =
+                                                    crate::postprocess::paragraphs(&text);
+                                                if let Some(metrics) = metrics.as_mut() {
+                                                    metrics.report.paragraph_breaks = Some(breaks);
+                                                }
+                                                split
                                             } else {
-                                                final_text
+                                                text
                                             }
                                         }
                                         None => final_text,
@@ -859,6 +886,14 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                     // text never becomes the last result, as for a cancel during the
                     // recognition. During polishing, the transcript stays the last result
                     // as for any cancel there (review 2026-12-10, A3-04).
+                    let final_text = if polishing
+                        && (polish_cancelled
+                            || cancellation.load(Ordering::Acquire) != expected_generation)
+                    {
+                        transcript
+                    } else {
+                        final_text
+                    };
                     if cancellation.load(Ordering::Acquire) != expected_generation {
                         if polishing {
                             polish_cancelled = true;
@@ -1009,4 +1044,51 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
     }
     phase.follow(coordinator);
     true
+}
+
+/// The local-AI punctuation of a recognized text (polish::punctuate_with_model), counted
+/// in the diagnostics. Esc does not wait for it: the cancel is taken by the caller, before
+/// the text becomes the last result (review 2026-12-10, A3-04), and stops the model
+/// (2026-12-14, C4-06). The text as it was when it fails or is cancelled.
+async fn punctuate_locally(
+    app: &App,
+    punctuation: crate::settings::PunctuationSettings,
+    text: String,
+    cancellation: &Arc<AtomicU64>,
+    expected_generation: u64,
+    metrics: &mut Option<SessionMetrics>,
+) -> String {
+    let started = Instant::now();
+    let job = spawn_punctuation(
+        app,
+        punctuation,
+        text.clone(),
+        Abandon::new(cancellation.clone(), expected_generation),
+    );
+    while !job.is_finished() && cancellation.load(Ordering::Acquire) == expected_generation {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let answer = if job.is_finished() {
+        job.join().ok()
+    } else {
+        None
+    };
+    if let Some(metrics) = metrics.as_mut() {
+        let calls = answer.as_ref().map(|(_, calls, _)| *calls);
+        if calls.is_none_or(|calls| calls.asked > 0 || calls.skipped > 0) {
+            metrics.report.timings.punctuation_ms = Some(diagnostics::elapsed_ms(started));
+        }
+        metrics.report.punctuation = match calls {
+            None => Some(crate::polish::PolishResult::Cancelled),
+            Some(calls) if calls.asked == 0 && calls.skipped == 0 => None,
+            Some(calls) if calls.asked == 0 => Some(crate::polish::PolishResult::Timeout),
+            Some(calls) if calls.used > 0 => Some(crate::polish::PolishResult::Drafted),
+            Some(calls) if calls.late > 0 => Some(crate::polish::PolishResult::Timeout),
+            Some(calls) if calls.changed > 0 => Some(crate::polish::PolishResult::Changed),
+            Some(_) => Some(crate::polish::PolishResult::BadResponse),
+        };
+        metrics.report.punctuation_calls = calls;
+        metrics.report.punctuation_steps = answer.as_ref().map(|(_, _, steps)| *steps);
+    }
+    answer.map(|(text, _, _)| text).unwrap_or(text)
 }

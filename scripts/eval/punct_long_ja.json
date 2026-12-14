@@ -1,5 +1,5 @@
 {
- "about": "Synthetic dictation-style passages (written for this test, nobody's real text) with the punctuation a careful writer would use. dev: used while designing rules and prompts. test: held out, scored only at the end. casual: plain-style (〜だ/〜た) passages, added 2026-12-13 to see what the local AI adds beyond the polite-ending rules.",
+ "about": "Synthetic dictation-style passages (written for this test, nobody's real text) with the punctuation a careful writer would use. dev: used while designing rules and prompts. test: held out, scored only at the end. casual: plain-style (〜だ/〜た) passages, added 2026-12-13 to see what the local AI adds beyond the polite-ending rules. casual-test: plain-style passages added 2026-12-14 and held out from the request design (review 2026-12-14, C4-11).",
  "passages": [
   {
    "id": "d01",
@@ -250,6 +250,56 @@
    "id": "c10",
    "set": "casual",
    "text": "散歩の途中で小さな公園を見つけた。ベンチに座ってしばらく空を眺めていた。風が気持ちよくて、つい長居してしまった。"
+  },
+  {
+   "id": "ct01",
+   "set": "casual-test",
+   "text": "駅前のパン屋が先月閉店した。毎朝あそこでクロワッサンを買うのが楽しみだったのに残念だ。近くに新しい店ができるらしいので、それに期待している。"
+  },
+  {
+   "id": "ct02",
+   "set": "casual-test",
+   "text": "今週はやることが多すぎて手が回らない。まず見積もりを今日中に出す。そのあと資料の直しをして、夜までに共有しておきたい。"
+  },
+  {
+   "id": "ct03",
+   "set": "casual-test",
+   "text": "久しぶりに自転車で通勤してみた。思ったより坂がきつくて、会社に着いたころには汗だくだった。帰りは電車にしようか迷っている。"
+  },
+  {
+   "id": "ct04",
+   "set": "casual-test",
+   "text": "テストが一件だけ落ちている。ローカルでは通るのに、サーバーの上だと時間切れになるようだ。待ち時間を延ばす前に、なぜ遅いのか調べたい。"
+  },
+  {
+   "id": "ct05",
+   "set": "casual-test",
+   "text": "冷蔵庫の中が空っぽになってきた。週末にまとめて買い物に行くつもりだ。ついでに切れかけている洗剤も買っておこう。"
+  },
+  {
+   "id": "ct06",
+   "set": "casual-test",
+   "text": "昨日の打ち合わせはうまくいった。先方も乗り気で、来月から試しに使ってもらえることになった。細かい条件は来週詰める予定だ。"
+  },
+  {
+   "id": "ct07",
+   "set": "casual-test",
+   "text": "最近よく眠れない。寝る前にスマホを見るのをやめたほうがいいのは分かっている。でもつい動画を見始めると止まらなくなる。"
+  },
+  {
+   "id": "ct08",
+   "set": "casual-test",
+   "text": "子どもの運動会が雨で延期になった。弁当の準備はもう済ませていたので、家でみんなで食べた。それはそれで楽しかった。"
+  },
+  {
+   "id": "ct09",
+   "set": "casual-test",
+   "text": "この表の数字が合わない。合計の列だけ前の月のままになっているのかもしれない。元のデータを開いて一つずつ確かめてみる。"
+  },
+  {
+   "id": "ct10",
+   "set": "casual-test",
+   "text": "引っ越しの荷物がまだ半分しか片付いていない。本棚を組み立てるのに思ったより時間がかかった。今夜は台所の箱を開けるところまでやりたい。"
   }
  ]
 }

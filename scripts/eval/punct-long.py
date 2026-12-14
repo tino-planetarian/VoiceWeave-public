@@ -1,13 +1,23 @@
 """Scores the app's punctuation on long synthetic dictation (scripts/eval/punct_long_ja.json).
 
-Usage: python scripts/eval/punct-long.py --exe <punctuation_eval.exe> [--model gemma3:4b]
-       [--set dev|test|casual|all] [--out result.json]
+Usage: python scripts/eval/punct-long.py --exe <punctuation_eval.exe> [--model app:gemma3:4b]
+       [--set dev|test|casual|casual-test|all] [--budget-ms 2500] [--out result.json]
+
+--model picks the method (review 2026-12-14, C4-11):
+  app:<model>    what the app does (polish::punctuate_with_model once after the recording,
+                 within the app's time limit unless --budget-ms is given)
+  judge:<model>  rules, then only the sentence-end judging (2026-12-13 trial)
+  <model>        the per-stretch AI of 0.3.23 and before (60 s limit; not the app any more)
+Times: ai_ms/rec and ai_ms/max are per recording (what the user waits for); ai_ms/call
+divides by the stretches asked. ai counts used/asked stretches, late the ones the time
+limit cut.
 
 Conditions, made from each reference passage:
   none    every 、/。 removed (fast speech, one recognized stretch)
   comma   each 。 inside turned into 、 (a recognizer that only wrote commas)
-  stream  split at marks into stretches of about 35+ characters, marks removed (recognition
-          while speaking: each stretch reaches the AI on its own)
+  stream  split at marks into stretches of about 35+ characters, marks removed except a 、
+          where a stretch ends (recognition while speaking writes a pause there); differs
+          from "none" only by those commas
   space   each 。 written as a space, 、 kept (a recognizer that writes pauses as spaces)
   spaces  every mark written as a space
   long-*  the same conditions on three passages joined (paragraph breaks)
@@ -58,7 +68,7 @@ def conditions(reference: str) -> dict[str, list[str]]:
             current += c
     if current:
         parts.append(current)
-    out["stream"] = parts
+    out["stream"] = [part + "、" for part in parts[:-1]] + parts[-1:]
     return out
 
 
@@ -83,8 +93,9 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, required=True)
     parser.add_argument("--model")
-    parser.add_argument("--set", default="dev", choices=["dev", "test", "casual", "all"])
+    parser.add_argument("--set", default="dev", choices=["dev", "test", "casual", "casual-test", "all"])
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--budget-ms", type=int, help="app: mode only; default: the app's")
     args = parser.parse_args()
     data = json.loads(Path(__file__).with_name("punct_long_ja.json").read_text(encoding="utf-8"))
     passages = [p for p in data["passages"] if args.set == "all" or p["set"] == args.set]
@@ -102,7 +113,8 @@ def main() -> None:
             for model in [None] + ([args.model] if args.model else []):
                 jobs.append({"id": passage["id"], "condition": condition, "model": model,
                              "parts": parts, "reference": passage["text"]})
-    stdin = "".join(json.dumps({"parts": j["parts"], "model": j["model"]}, ensure_ascii=False) + "\n" for j in jobs)
+    extra = {"budget_ms": args.budget_ms} if args.budget_ms else {}
+    stdin = "".join(json.dumps({"parts": j["parts"], "model": j["model"], **extra}, ensure_ascii=False) + "\n" for j in jobs)
     result = subprocess.run([str(args.exe)], input=stdin.encode("utf-8"), capture_output=True, check=True)
     lines = result.stdout.decode("utf-8").splitlines()
     assert len(lines) == len(jobs), (len(lines), len(jobs))
@@ -121,8 +133,10 @@ def main() -> None:
         s["breaks"] += answer["breaks"]
         s["longest"] = max(s["longest"], longest_sentence(answer["text"]))
         s["ai_ms"] += answer["ai_ms"]
+        s["ai_max"] = max(s.get("ai_max", 0), answer["ai_ms"])
         s["asked"] += answer["asked"]
         s["accepted"] += answer["accepted"]
+        s["late"] = s.get("late", 0) + answer.get("late", 0)
         for m in ("。", "、"):
             ref = {p for p, x in ref_marks.items() if x == m}
             hyp = {p for p, x in hyp_marks.items() if x == m}
@@ -149,7 +163,11 @@ def main() -> None:
             "breaks/n": round(s["breaks"] / s["n"], 2),
             "changed": s["changed"],
             "ai": f"{s['accepted']}/{s['asked']}" if s["asked"] else "-",
+            "late": s.get("late", 0),
             "ai_ms/call": round(s["ai_ms"] / s["asked"]) if s["asked"] else 0,
+            # Per recording: what the user waits for (review 2026-12-14, C4-11).
+            "ai_ms/rec": round(s["ai_ms"] / s["n"]) if s["asked"] else 0,
+            "ai_ms/max": s["ai_max"],
         }
     for key in sorted(table):
         print(key.ljust(24), json.dumps(table[key], ensure_ascii=False))

@@ -36,14 +36,22 @@ fn main() {
                 .map(|p| p.as_str().expect("part"))
                 .collect();
             let started = Instant::now();
-            let (text, calls, _) =
-                polish::punctuate_with_model(ENDPOINT, name, &parts.concat(), RUN);
+            let (text, calls, _) = polish::punctuate_with_model(
+                ENDPOINT,
+                name,
+                &parts.concat(),
+                RUN,
+                input["budget_ms"]
+                    .as_u64()
+                    .map_or(polish::PUNCTUATION_BUDGET, Duration::from_millis),
+                &|| false,
+            );
             let ms = started.elapsed().as_millis();
             let text = postprocess::punctuate(&text).text;
             let text = postprocess::close_final(&postprocess::tidy_marks(&text));
             let (text, breaks) = postprocess::paragraphs(&text);
             let result = serde_json::json!({
-                "text": text, "breaks": breaks, "asked": calls.asked, "accepted": calls.used, "ai_ms": ms,
+                "text": text, "breaks": breaks, "asked": calls.asked, "accepted": calls.used, "late": calls.late, "ai_ms": ms,
             });
             writeln!(out, "{result}").expect("write");
             continue;

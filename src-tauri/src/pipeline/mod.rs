@@ -208,8 +208,9 @@ impl PipelineSender {
             notice(app, message);
             return;
         }
-        if phase == IDLE && event != HotkeyEvent::Repaste && app.screen_locked() {
-            // Nothing is recorded on the lock screen (review 2026-12-09, A2-03).
+        if (phase == IDLE || event == HotkeyEvent::Repaste) && app.screen_locked() {
+            // Nothing is recorded or typed on the lock screen (review 2026-12-09, A2-03;
+            // re-paste: 2026-12-14, C4-04).
             return;
         }
         let generation = self.cancellation.load(Ordering::Acquire);
@@ -285,6 +286,11 @@ impl PipelineSender {
             return true;
         }
         if matches!(phase, IDLE | UNAVAILABLE | LOADING) {
+            // A re-paste or copy asked for before the lock (or the sleep) and still
+            // waiting, e.g. while the recognizer is prepared again, is not typed into
+            // whatever window comes back: its generation no longer matches (review
+            // 2026-12-14, C4-04).
+            self.cancellation.fetch_add(1, Ordering::AcqRel);
             return false;
         }
         // The result of this session is only copied, never typed: whoever unlocks the PC
@@ -836,6 +842,10 @@ async fn serve(
     // recognized as English after stop (no recognition while speaking), without the
     // Japanese text steps.
     let mut english_session = false;
+    // The local AI punctuates this recording: decided (and the model loaded) when it
+    // starts. Memory found enough again only at the end does not turn it on: the model
+    // was not loaded, and the recording only waited the time limit (2026-12-14).
+    let mut ai_punctuation_session = false;
     let mut stream: Option<crate::streaming::StreamState> = None;
     let mut next_stream_step = Instant::now();
     // Live text, speed first: when the next guess of the unconfirmed part may run, and
@@ -944,7 +954,11 @@ async fn serve(
                             }
                             // Load the model this recording will use while the user speaks.
                             // Only one fits next to the recognizer, so never both.
-                            if let Some(punctuation) = punctuation_settings(&app).filter(|_| polish_session.is_none()) {
+                            // An English recording uses no Japanese punctuation (review
+                            // 2026-12-14, A4-05).
+                            let ai_punctuation = punctuation_settings(&app).filter(|_| polish_session.is_none() && !english_session);
+                            ai_punctuation_session = ai_punctuation.is_some();
+                            if let Some(punctuation) = ai_punctuation {
                                 let endpoint = polish_endpoint(&app);
                                 warming = Some((std::thread::spawn(move || {
                                     let _ = crate::polish::warm_up(&endpoint, &punctuation.model);
@@ -971,6 +985,7 @@ async fn serve(
                                 metrics.report.local_model = match polish_session.as_ref() {
                                     Some(polish) if polish.provider == "local" => Some(polish.model.clone()),
                                     Some(_) => None,
+                                    None if english_session => None,
                                     None => punctuation_settings(&app).map(|punctuation| punctuation.model),
                                 };
                                 // Read once the recording runs, not while the microphone starts.
@@ -983,12 +998,19 @@ async fn serve(
                                 coordinator.capture_failed(id);
                                 notice(&app, "録音開始前に取り消しました");
                                 finish_metrics(&app, &mut metrics, id, Outcome::Cancelled);
-                            } else if app.screen_locked() {
+                            } else if app.screen_locked() || session.copy_only() {
                                 // Locked after the key was pressed: nothing is recorded on
                                 // the lock screen. A lock from here on finds the recording
                                 // starting and stops it (review 2026-12-10, C3-01/A3-01).
+                                // A lock or a wake-up while the key was on its way left
+                                // copy-only behind, and its stop came before the key: no
+                                // recording either (review 2026-12-14, A4-03).
                                 coordinator.capture_failed(id);
-                                notice(&app, "画面がロックされたため、録音を始めませんでした");
+                                notice(&app, if session.note() == STOP_RESUMED && !app.screen_locked() {
+                                    "スリープから復帰したため、録音を始めませんでした"
+                                } else {
+                                    "画面がロックされたため、録音を始めませんでした"
+                                });
                                 finish_metrics(&app, &mut metrics, id, Outcome::Cancelled);
                             } else if capture.lock().expect("capture lock").start_with(id, preferred_device(&app)).is_err() {
                                 coordinator.cancel();
@@ -1065,6 +1087,11 @@ async fn serve(
                                 notice(&app, "録音開始後に取り消します");
                             }
                             Action::Busy => notice(&app, "入力処理中の取り消しはできません"),
+                            // The Esc that already cancelled this recording (seen through
+                            // the cancel count while waiting for the local AI or the
+                            // recognizer) comes in afterwards: "取り消しました" stays the
+                            // last word (review 2026-12-14, A4-04).
+                            _ if cancellation.load(Ordering::Acquire) != active_generation => {}
                             _ => notice(&app, "取り消す録音はありません"),
                         }
                     }
@@ -1179,6 +1206,7 @@ async fn serve(
                                 polish: polish_session.clone(),
                                 compose: compose_session.clone(),
                                 english: english_session,
+                                ai_punctuation: ai_punctuation_session,
                                 stream: stream.take(),
                                 screen: screen_read.clone(),
                                 session: &session,

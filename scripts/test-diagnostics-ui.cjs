@@ -128,6 +128,15 @@ test('the two local-AI punctuation steps show their time and the model loading',
   assert.doesNotMatch(render({ revision: 62, latest, last_error: null }), /AIによる句読点の段階/);
 });
 
+test('a judging not sent for lack of time is shown as not sent, not as a request', () => {
+  const fill = { ms: 2200, load_ms: null, calls: { asked: 4, used: 4, changed: 0, late: 0, failed: 0, skipped: 0 }, commas: 2, stops: 0 };
+  const judge = { ms: 0, load_ms: null, calls: { asked: 0, used: 0, changed: 0, late: 0, failed: 0, skipped: 1 }, commas: 0, stops: 0 };
+  const html = render({ revision: 63, latest: { ...latest, punctuation_steps: { fill, judge } }, last_error: null });
+  assert.match(html, /文の終わりの判断（時間が足りず送らず）/);
+  const calls = { asked: 4, used: 4, changed: 0, late: 0, failed: 0, skipped: 1 };
+  assert.match(render({ revision: 64, latest: { ...latest, punctuation_calls: calls }, last_error: null }), /その他の失敗 0 \/ 時間が足りず送らず 1/);
+});
+
 test('summary shows counts, fallback reasons and duration statistics only', () => {
   const summary = { attempts: 12, delivered: 11, failed: 1, fast_path: 10, fallback: 1, full_path: 0,
     fallback_reasons: [{ reason: 'no_speech', count: 1 }],
@@ -211,7 +220,12 @@ test('cloud requests show where they stopped and whether this PC stood in, times
   ] };
   const snapshot = { revision: 30, latest: cloudy, last_error: null };
   const pattern = /クラウドの通信 1: 接続・送信 3\.250 秒 · 返事待ち 未計測 · 受信 未計測（接続・送信で止まったまま）/;
-  assert.match(render(snapshot), /このPCでも同時に認識し、その結果を使用/);
+  assert.match(render(snapshot), /このPCでも認識し、その結果を使用/);
+  assert.match(render(snapshot), /クラウドで認識できず（/);
+  // Taken first is not a failure (review 2026-12-14, C4-09).
+  const early = { revision: 33, latest: { ...cloudy, cloud_fallback: 'late' }, last_error: null };
+  assert.doesNotMatch(render(early), /クラウドで認識できず/);
+  assert.match(render(early), /PCの結果を先に採用（クラウドの返事を待たず）/);
   assert.match(component.diagnosticsText(snapshot), pattern);
   const failed = { ...cloudy, cloud_attempts: [{ ...cloudy.cloud_attempts[0], abandoned: false, error_code: 12002 }] };
   assert.match(component.diagnosticsText({ revision: 31, latest: failed, last_error: null }), /接続・送信で失敗 · エラー 12002/);

@@ -221,6 +221,131 @@ fn parse_response(response: &[u8]) -> Result<Vec<u8>, PolishError> {
     }
 }
 
+/// What a streamed chat request gave by its deadline.
+struct Streamed {
+    content: String,
+    /// The model finished its answer.
+    done: bool,
+    load_ms: Option<u64>,
+}
+
+/// A chat request (the body must ask for `"stream": true`) read until `deadline`, or until
+/// `abandoned()`: what arrived by then is returned, and closing the connection stops the
+/// model, so it is free for the next recording at once (review 2026-12-14, C4-06/A4-05).
+fn stream_chat(
+    address: SocketAddr,
+    body: &str,
+    deadline: std::time::Instant,
+    abandoned: &dyn Fn() -> bool,
+) -> Result<Streamed, PolishError> {
+    let left = || deadline.saturating_duration_since(std::time::Instant::now());
+    if left().is_zero() {
+        return Err(PolishError::Timeout);
+    }
+    let mut stream = TcpStream::connect_timeout(&address, left().min(Duration::from_secs(2)))
+        .map_err(|_| PolishError::Unreachable)?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .map_err(|_| PolishError::Unreachable)?;
+    let request = format!(
+        "POST /api/chat HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|_| PolishError::Unreachable)?;
+    let mut response = Vec::new();
+    let mut buffer = [0_u8; 4096];
+    loop {
+        if abandoned() || left().is_zero() || response.len() > MAX_RESPONSE_BYTES {
+            break;
+        }
+        let wait = left().clamp(Duration::from_millis(1), Duration::from_millis(100));
+        stream
+            .set_read_timeout(Some(wait))
+            .map_err(|_| PolishError::Unreachable)?;
+        match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => response.extend_from_slice(&buffer[..read]),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(_) => return Err(PolishError::BadResponse),
+        }
+    }
+    drop(stream);
+    let Some(split) = response.windows(4).position(|window| window == b"\r\n\r\n") else {
+        return Err(PolishError::Timeout);
+    };
+    let head = std::str::from_utf8(&response[..split]).map_err(|_| PolishError::BadResponse)?;
+    let status = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or(PolishError::BadResponse)?;
+    if !(200..300).contains(&status) {
+        return Err(PolishError::Rejected);
+    }
+    let chunked = head.lines().any(|line| {
+        let line = line.to_ascii_lowercase();
+        line.starts_with("transfer-encoding:") && line.contains("chunked")
+    });
+    let body = &response[split + 4..];
+    let body = if chunked {
+        dechunk_partial(body)
+    } else {
+        body.to_vec()
+    };
+    let mut streamed = Streamed {
+        content: String::new(),
+        done: false,
+        load_ms: None,
+    };
+    // Only whole lines: the last one may have been cut by the deadline.
+    for line in body.split(|&b| b == b'\n') {
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(line) else {
+            continue;
+        };
+        if value.get("error").is_some() {
+            return Err(PolishError::Rejected);
+        }
+        if let Some(piece) = value["message"]["content"].as_str() {
+            streamed.content.push_str(piece);
+        }
+        if value["done"].as_bool() == Some(true) {
+            streamed.done = true;
+            streamed.load_ms = value["load_duration"].as_u64().map(|ns| ns / 1_000_000);
+        }
+    }
+    Ok(streamed)
+}
+
+/// The chunks of a chunked body that arrived, the last one perhaps in part.
+fn dechunk_partial(mut body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    while let Some(line_end) = body.windows(2).position(|window| window == b"\r\n") {
+        let Some(size) = std::str::from_utf8(&body[..line_end])
+            .ok()
+            .and_then(|text| usize::from_str_radix(text.split(';').next()?.trim(), 16).ok())
+        else {
+            break;
+        };
+        body = &body[line_end + 2..];
+        if size == 0 {
+            break;
+        }
+        let take = size.min(body.len());
+        out.extend_from_slice(&body[..take]);
+        if body.len() < size + 2 {
+            break;
+        }
+        body = &body[size + 2..];
+    }
+    out
+}
+
 fn dechunk(mut body: &[u8]) -> Result<Vec<u8>, PolishError> {
     let mut out = Vec::new();
     loop {
@@ -574,7 +699,8 @@ const PUNCTUATION_PROMPT: &str = "あなたは日本語の書き起こしに句�
 - 文字は一字も変えない・足さない・消さない。漢字やかなも書き換えない。
 - 「です」「ます」「ました」「ください」などで文が終わり、次の文が始まる位置には「。」を入れる。
 - 「〜ですが」「〜ので」「〜して」「〜けど」のように文が続く位置には「。」を入れない。
-- 説明は書かず、句読点を入れた文章だけを出力する。";
+- 説明は書かず、句読点を入れた文章だけを出力する。
+- 入力が複数の行のときは、行ごとに句読点を入れ、行の数と順番はそのまま返す。";
 
 /// Waiting longer than this for punctuation costs more than the rules would.
 /// How long a recording waits for the local AI's punctuation at most: after that the text
@@ -896,15 +1022,18 @@ pub fn judge_sentence_ends(
     text: &str,
     timeout: Duration,
 ) -> Result<String, PolishError> {
-    judge_sentence_ends_timed(endpoint, model, text, timeout, &mut None)
+    let deadline = std::time::Instant::now() + timeout;
+    judge_sentence_ends_by(endpoint, model, text, deadline, &|| false, &mut None)
 }
 
-/// judge_sentence_ends(), also giving the model's loading time.
-fn judge_sentence_ends_timed(
+/// judge_sentence_ends() by `deadline`, stopped by `abandoned`, also giving the model's
+/// loading time.
+fn judge_sentence_ends_by(
     endpoint: &str,
     model: &str,
     text: &str,
-    timeout: Duration,
+    deadline: std::time::Instant,
+    abandoned: &dyn Fn() -> bool,
     load_ms: &mut Option<u64>,
 ) -> Result<String, PolishError> {
     let chars: Vec<char> = text.chars().collect();
@@ -922,7 +1051,7 @@ fn judge_sentence_ends_timed(
             {"role": "system", "content": SENTENCE_END_PROMPT},
             {"role": "user", "content": numbered(&chars, &candidates)},
         ],
-        "stream": false,
+        "stream": true,
         "think": false,
         "keep_alive": KEEP_ALIVE,
         "format": {
@@ -933,10 +1062,13 @@ fn judge_sentence_ends_timed(
         "options": options,
     })
     .to_string();
-    let (content, load) = chat(address, &body, timeout)?;
-    *load_ms = load;
+    let streamed = stream_chat(address, &body, deadline, abandoned)?;
+    *load_ms = streamed.load_ms;
+    if !streamed.done {
+        return Err(PolishError::Timeout);
+    }
     let answer: serde_json::Value =
-        serde_json::from_str(content.trim()).map_err(|_| PolishError::BadResponse)?;
+        serde_json::from_str(streamed.content.trim()).map_err(|_| PolishError::BadResponse)?;
     let ends: Vec<usize> = answer["ends"]
         .as_array()
         .ok_or(PolishError::BadResponse)?
@@ -946,11 +1078,17 @@ fn judge_sentence_ends_timed(
     Ok(apply_sentence_ends(&chars, &candidates, &ends))
 }
 
-/// Time allowed for the judging of the candidate commas: the answer is a few numbers.
-pub const JUDGE_TIMEOUT: Duration = Duration::from_secs(3);
-/// All the rewriting of unmarked stretches together gets this long; the stretches left
-/// after it keep the rule punctuation.
-const REWRITE_BUDGET: Duration = PUNCTUATION_TIMEOUT;
+/// How long a recording waits for the local AI's punctuation at most, all steps together
+/// (review 2026-12-14, C4-06: up to 5 s for the stretches alone, plus 3 s for the judging,
+/// felt long). What arrived by then is used; the rest keeps the rule punctuation.
+pub const PUNCTUATION_BUDGET: Duration = Duration::from_millis(2500);
+/// About how long the judging of `candidates` places in a text of `chars` characters
+/// takes on a GTX 1660 Ti (2026-12-14): reading the instructions and the text, then a few
+/// numbers. Its answer is used only whole, so it is not asked without this much time left:
+/// a judging cut by the time limit only made the user wait.
+fn judge_time(chars: usize, candidates: usize) -> Duration {
+    Duration::from_millis(450 + chars as u64 * 3 + candidates as u64 * 40)
+}
 
 /// Stretches (char ranges) of at least `min_run` characters without any mark.
 fn unmarked_runs(chars: &[char], min_run: usize) -> Vec<std::ops::Range<usize>> {
@@ -974,12 +1112,20 @@ fn unmarked_runs(chars: &[char], min_run: usize) -> Vec<std::ops::Range<usize>> 
 /// first; the model rewrites only stretches still without any mark (where it reads the
 /// words best), and the rules run again; then the model judges which commas after a plain
 /// ending end a sentence. Runs once after the recording, so recognition while speaking
-/// never waits for it. Each request is counted; any failure keeps the text as it was.
+/// never waits for it. Any failure keeps the text as it was.
+///
+/// Since 2026-12-14 all the stretches go in one request, read as it is written: each
+/// request first reads the instructions (about 0.7 s on a GTX 1660 Ti), so one request a
+/// stretch cost a second each. By `budget` (from the start) the stretches the answer
+/// reached are used and the rest keep the rules. `abandoned` (Esc) stops the model at once.
+/// The counts are per stretch.
 pub fn punctuate_with_model(
     endpoint: &str,
     model: &str,
     text: &str,
     min_run: usize,
+    budget: Duration,
+    abandoned: &dyn Fn() -> bool,
 ) -> (
     String,
     crate::diagnostics::PunctuationCalls,
@@ -989,24 +1135,44 @@ pub fn punctuate_with_model(
     let mut steps = PunctuationSteps::default();
     let marks = |text: &str, mark: char| text.chars().filter(|&c| c == mark).count() as i32;
     let started = std::time::Instant::now();
+    let deadline = started + budget;
     let mut text = crate::postprocess::punctuate(text).text;
     let chars: Vec<char> = text.chars().collect();
-    let runs = unmarked_runs(&chars, min_run);
+    // Within what an answer can be lined up with (MAX_ALIGN_CHARS), in order.
+    let mut total = 0;
+    let runs: Vec<std::ops::Range<usize>> = unmarked_runs(&chars, min_run)
+        .into_iter()
+        .take_while(|run| {
+            total += run.len() + 1;
+            total <= MAX_ALIGN_CHARS
+        })
+        .collect();
+    // Ollama is not there, or refused the model: the judging is not asked either.
+    let mut unusable = false;
     if !runs.is_empty() {
         let mut step = PunctuationStep::default();
+        let originals: Vec<String> = runs
+            .iter()
+            .map(|run| chars[run.clone()].iter().collect())
+            .collect();
+        let answers = fill_runs(
+            endpoint,
+            model,
+            &originals,
+            deadline,
+            abandoned,
+            &mut step.load_ms,
+        );
         let mut rewritten = String::with_capacity(text.len() + 32);
         let mut done = 0;
-        for run in &runs {
+        for ((run, original), answer) in runs.iter().zip(&originals).zip(&answers) {
             rewritten.extend(&chars[done..run.start]);
-            let original: String = chars[run.clone()].iter().collect();
-            let left = REWRITE_BUDGET.saturating_sub(started.elapsed());
-            if left >= Duration::from_millis(500) {
-                let answer = punctuate_timed(endpoint, model, &original, left, &mut step.load_ms);
-                step.calls.note(Some(&answer));
-                rewritten.push_str(answer.as_deref().unwrap_or(&original));
-            } else {
-                rewritten.push_str(&original);
-            }
+            step.calls.note(Some(answer));
+            unusable |= matches!(
+                answer,
+                Err(PolishError::Unreachable | PolishError::Rejected)
+            );
+            rewritten.push_str(answer.as_deref().unwrap_or(original));
             done = run.end;
         }
         rewritten.extend(&chars[done..]);
@@ -1018,18 +1184,31 @@ pub fn punctuate_with_model(
         steps.fill = Some(step);
     }
     let chars: Vec<char> = text.chars().collect();
-    if !sentence_end_candidates(&chars).is_empty() {
+    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    let candidates = sentence_end_candidates(&chars).len();
+    if !unusable && !abandoned() && candidates > 0 {
         let judging = std::time::Instant::now();
         let mut step = PunctuationStep::default();
-        let answer =
-            judge_sentence_ends_timed(endpoint, model, &text, JUDGE_TIMEOUT, &mut step.load_ms);
-        step.calls.note(Some(&answer));
-        step.ms = judging.elapsed().as_millis() as u64;
-        if let Ok(answer) = answer {
-            step.commas = marks(&answer, '、') - marks(&text, '、');
-            step.stops = marks(&answer, '。') - marks(&text, '。');
-            text = answer;
+        if left >= judge_time(chars.len(), candidates) {
+            let answer = judge_sentence_ends_by(
+                endpoint,
+                model,
+                &text,
+                deadline,
+                abandoned,
+                &mut step.load_ms,
+            );
+            step.calls.note(Some(&answer));
+            if let Ok(answer) = answer {
+                step.commas = marks(&answer, '、') - marks(&text, '、');
+                step.stops = marks(&answer, '。') - marks(&text, '。');
+                text = answer;
+            }
+        } else {
+            // Too little time left for an answer used only whole: not sent, counted apart.
+            step.calls.skipped += 1;
         }
+        step.ms = judging.elapsed().as_millis() as u64;
         steps.judge = Some(step);
     }
     let mut calls = PunctuationCalls::default();
@@ -1037,6 +1216,131 @@ pub fn punctuate_with_model(
         calls.add(step.calls);
     }
     (text, calls, steps)
+}
+
+/// Ask the model to punctuate all `runs` (texts without marks) in one request, one line
+/// each, read until `deadline`. For each run: its text with the model's marks, or why not
+/// (Timeout: the answer had not reached it).
+fn fill_runs(
+    endpoint: &str,
+    model: &str,
+    runs: &[String],
+    deadline: std::time::Instant,
+    abandoned: &dyn Fn() -> bool,
+    load_ms: &mut Option<u64>,
+) -> Vec<Result<String, PolishError>> {
+    let fail = |error: PolishError| runs.iter().map(|_| Err(error)).collect();
+    let address = match loopback_endpoint(endpoint) {
+        Ok(address) => address,
+        Err(error) => return fail(error),
+    };
+    let joined = runs.join("\n");
+    let mut options = model_options();
+    // The answer is the same text plus marks; a longer one is a runaway.
+    options["num_predict"] = serde_json::json!(joined.chars().count() * 2 + 32);
+    // Where a sentence ends is not a matter of taste (the context size is unchanged, so
+    // the loaded model is not reloaded).
+    options["temperature"] = serde_json::json!(0);
+    let body = serde_json::json!({
+        "model": model,
+        "messages": [
+            {"role": "system", "content": PUNCTUATION_PROMPT},
+            {"role": "user", "content": joined},
+        ],
+        "stream": true,
+        "think": false,
+        "keep_alive": KEEP_ALIVE,
+        "options": options,
+    })
+    .to_string();
+    match stream_chat(address, &body, deadline, abandoned) {
+        Ok(streamed) => {
+            *load_ms = streamed.load_ms;
+            if abandoned() {
+                return fail(PolishError::Timeout);
+            }
+            place_lines(runs, &streamed.content, streamed.done)
+        }
+        Err(error) => fail(error),
+    }
+}
+
+/// Line the model's answer up with the runs: one answer line a run when the model kept the
+/// lines, else the whole answer against all of them. An answer cut by the deadline
+/// (`done` false) is used as far as it goes.
+fn place_lines(runs: &[String], answer: &str, done: bool) -> Vec<Result<String, PolishError>> {
+    let answer = answer.trim_start();
+    let cut = !done && !answer.ends_with('\n');
+    let lines: Vec<&str> = answer
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let trim = |text: String| text.trim_end_matches(['、', '。']).to_owned();
+    let kept_lines = if done {
+        lines.len() == runs.len()
+    } else {
+        lines.len() <= runs.len()
+    };
+    if kept_lines {
+        return runs
+            .iter()
+            .enumerate()
+            .map(|(index, run)| match lines.get(index) {
+                None => Err(PolishError::Timeout),
+                Some(line) if cut && index + 1 == lines.len() => place_prefix(run, line).map(trim),
+                Some(line) => place_marks(run, line).map(trim),
+            })
+            .collect();
+    }
+    let joined = runs.join("\n");
+    let placed = if done {
+        place_marks(&joined, answer)
+    } else {
+        place_prefix(&joined, answer)
+    };
+    match placed {
+        Ok(placed) => placed
+            .split('\n')
+            .zip(runs)
+            .map(|(piece, run)| {
+                let piece = trim(piece.to_owned());
+                if !done && piece == *run {
+                    Err(PolishError::Timeout)
+                } else {
+                    Ok(piece)
+                }
+            })
+            .collect(),
+        Err(error) => runs.iter().map(|_| Err(error)).collect(),
+    }
+}
+
+/// The marks of an answer cut short, on as much of `original` as it covers; the rest of
+/// `original` is unchanged. Timeout when it covers too little to line up.
+fn place_prefix(original: &str, partial: &str) -> Result<String, PolishError> {
+    let is_mark = |c: char| SENTENCE_MARKS.contains(&c) || c.is_whitespace();
+    let said = partial.chars().filter(|&c| !is_mark(c)).count();
+    if said < 4 {
+        return Err(PolishError::Timeout);
+    }
+    let mut count = 0;
+    let cut = original
+        .char_indices()
+        .find(|&(_, c)| {
+            if !is_mark(c) {
+                count += 1;
+            }
+            count > said
+        })
+        .map_or(original.len(), |(index, _)| index);
+    let placed = place_marks(&original[..cut], partial)?;
+    // A mark the answer put at its very end may belong to a word it had not finished.
+    let placed = if cut < original.len() {
+        placed.trim_end_matches(['、', '。']).to_owned()
+    } else {
+        placed
+    };
+    Ok(placed + &original[cut..])
 }
 
 /// Load the model while the user is still speaking, so the draft comes back quickly.
@@ -1288,6 +1592,147 @@ mod tests {
         let missing = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
         assert_eq!(parse_response(missing), Err(PolishError::Rejected));
         assert_eq!(parse_response(b"garbage"), Err(PolishError::BadResponse));
+    }
+
+    #[test]
+    fn stretches_take_the_marks_of_their_own_answer_line() {
+        let runs = vec![
+            "今日は雨だったので家にいた".to_owned(),
+            "明日は晴れるらしいので出かける".to_owned(),
+        ];
+        // One line a stretch; a mark at a line's end is dropped (a mark follows anyway).
+        let answer = "今日は雨だったので、家にいた。\n明日は晴れるらしいので、出かける。\n";
+        assert_eq!(
+            place_lines(&runs, answer, true),
+            vec![
+                Ok("今日は雨だったので、家にいた".to_owned()),
+                Ok("明日は晴れるらしいので、出かける".to_owned()),
+            ]
+        );
+        // Cut by the deadline in the second line: used as far as it goes, the rest kept.
+        let answer = "今日は雨だったので、家にいた。\n明日は晴れるらしいので、出";
+        assert_eq!(
+            place_lines(&runs, answer, false),
+            vec![
+                Ok("今日は雨だったので、家にいた".to_owned()),
+                Ok("明日は晴れるらしいので、出かける".to_owned()),
+            ]
+        );
+        // Cut in the first line: the second was not reached.
+        let answer = "今日は雨だったので、家";
+        assert_eq!(
+            place_lines(&runs, answer, false),
+            vec![
+                Ok("今日は雨だったので、家にいた".to_owned()),
+                Err(PolishError::Timeout),
+            ]
+        );
+        // The model joined the lines: the whole answer is lined up with both.
+        let answer = "今日は雨だったので、家にいた。明日は晴れるらしいので、出かける。";
+        assert_eq!(
+            place_lines(&runs, answer, true),
+            vec![
+                Ok("今日は雨だったので、家にいた".to_owned()),
+                Ok("明日は晴れるらしいので、出かける".to_owned()),
+            ]
+        );
+        // A rewritten line is not used; the other one is.
+        let answer = "きょうはあめだったのでいえにいました。\n明日は晴れるらしいので、出かける。";
+        let placed = place_lines(&runs, answer, true);
+        assert_eq!(placed[0], Err(PolishError::Changed));
+        assert_eq!(placed[1], Ok("明日は晴れるらしいので、出かける".to_owned()));
+    }
+
+    #[test]
+    fn a_streamed_answer_is_read_until_the_deadline_or_a_cancel() {
+        fn serve(pause: Duration) -> (u16, std::thread::JoinHandle<()>) {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0u8; 8192];
+                let _ = stream.read(&mut request).unwrap();
+                let chunk = |stream: &mut TcpStream, line: &str| {
+                    let line = format!("{line}\n");
+                    let _ = write!(stream, "{:x}\r\n{line}\r\n", line.len());
+                    let _ = stream.flush();
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                );
+                chunk(
+                    &mut stream,
+                    r#"{"message":{"content":"今日は"},"done":false}"#,
+                );
+                std::thread::sleep(pause);
+                chunk(
+                    &mut stream,
+                    r#"{"message":{"content":"雨。"},"done":true,"load_duration":2000000}"#,
+                );
+                let _ = write!(stream, "0\r\n\r\n");
+            });
+            (port, server)
+        }
+        let address = |port: u16| SocketAddr::from(([127, 0, 0, 1], port));
+        // In time: the whole answer.
+        let (port, server) = serve(Duration::from_millis(10));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let streamed = stream_chat(address(port), "{}", deadline, &|| false).unwrap();
+        assert_eq!(
+            (streamed.content.as_str(), streamed.done, streamed.load_ms),
+            ("今日は雨。", true, Some(2))
+        );
+        server.join().unwrap();
+        // The deadline comes first: what arrived, at the deadline (review 2026-12-14, C4-06).
+        let (port, server) = serve(Duration::from_millis(1500));
+        let started = std::time::Instant::now();
+        let streamed = stream_chat(
+            address(port),
+            "{}",
+            started + Duration::from_millis(400),
+            &|| false,
+        )
+        .unwrap();
+        assert!(started.elapsed() < Duration::from_millis(1000));
+        assert_eq!(
+            (streamed.content.as_str(), streamed.done),
+            ("今日は", false)
+        );
+        server.join().unwrap();
+        // Esc: stops reading at once, long before the deadline (A4-05).
+        let (port, server) = serve(Duration::from_millis(1500));
+        let started = std::time::Instant::now();
+        let cancel_at = started + Duration::from_millis(200);
+        let streamed = stream_chat(
+            address(port),
+            "{}",
+            started + Duration::from_secs(10),
+            &|| std::time::Instant::now() >= cancel_at,
+        )
+        .unwrap();
+        assert!(started.elapsed() < Duration::from_millis(1000));
+        assert!(!streamed.done);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn an_answer_cut_short_marks_only_what_it_covered() {
+        assert_eq!(
+            place_prefix("今日は雨だったので家にいた", "今日は雨だったので、家"),
+            Ok("今日は雨だったので、家にいた".to_owned())
+        );
+        // Its last mark may belong to an unfinished word: dropped.
+        assert_eq!(
+            place_prefix("今日は雨だったので家にいた", "今日は雨だった、"),
+            Ok("今日は雨だったので家にいた".to_owned())
+        );
+        assert_eq!(
+            place_prefix("今日は雨だった", "今日"),
+            Err(PolishError::Timeout)
+        );
+        // A cut chunked body: what arrived.
+        assert_eq!(dechunk_partial(b"3\r\nabc\r\n5\r\nde"), b"abcde".to_vec());
     }
 
     #[test]

@@ -98,6 +98,16 @@ impl Phase {
         let wanted = escape_wanted(&coordinator.session);
         self.escape(wanted);
         let mut escape = self.escape.lock().expect("escape lock");
+        if !wanted && !escape.armed && self.app.escape_held() {
+            // Windows refused to give Esc back: ask again each second, or Esc stays
+            // away from the other programs until the next recording (review
+            // 2026-12-14, C4-03/A4-01).
+            if Instant::now() >= escape.retry {
+                self.app.set_escape(false);
+                escape.retry = Instant::now() + Duration::from_secs(1);
+            }
+            return;
+        }
         if !(wanted && escape.armed) {
             return;
         }

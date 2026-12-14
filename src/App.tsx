@@ -6,7 +6,7 @@ import { listen } from "@tauri-apps/api/event";
 import "./App.css";
 import appIcon from "./assets/voiceweave-icon.png";
 import { DiagnosticsPanel, newerDiagnostics, type DiagnosticsSnapshot } from "./DiagnosticsPanel";
-import { isOlder, isRevisionConflict, mergeSettings, sameValue } from "./settingsMerge";
+import { afterSave, isOlder, isRevisionConflict, mergeSettings, sameValue } from "./settingsMerge";
 import { GpuPanel, type CudaOutcome, type CudaProgress, type CudaStatus } from "./GpuPanel";
 import { ModelPanel, ModelProgress, type ModelAvailability } from "./ModelPanel";
 import { presetLabel, trialPresets } from "./shared/modelPresets";
@@ -227,13 +227,20 @@ function App() {
     ++reloads.current;
     setSettingsBusy(true);
     setSaveResult("");
+    const sent = settings;
     try {
       const saved = await invoke<Settings>("save_settings", {
-        settings,
-        expectedRevision: settings.revision,
+        settings: sent,
+        expectedRevision: sent.revision,
       });
-      setSettings(saved);
-      setSaved(saved);
+      // Through the same version check as a reload: a newer version already on screen
+      // stays, and edits made while saving are kept (review 2026-12-14, C4-10).
+      const taken = afterSave(sent, editing.current.settings, editing.current.saved, saved);
+      if (taken) {
+        setSettings(taken.value);
+        setSaved(taken.saved);
+        editing.current = { settings: taken.value, saved: taken.saved };
+      }
       void refreshAutostart();
       void invoke<HotkeyStatus>("hotkey_status").then(setHotkeys).catch(() => undefined);
       const prepared = captureEnabled && saved.recognition.mode !== "cloud"
@@ -286,10 +293,14 @@ function App() {
         ? `${switched}。別の操作で同じ項目（${conflicts} 件）が変わっています。編集中の画面の値を残しています（保存すると画面の値になります）`
         : switched);
     } catch (error) {
-      setNotice(`切り替えできません: ${String(error)}`);
+      let conflicts = 0;
       try {
-        bringIn((await invoke<SettingsResponse>("get_settings")).settings);
+        conflicts = bringIn((await invoke<SettingsResponse>("get_settings")).settings).conflicts;
       } catch { /* the next save will report it */ }
+      // The merge count is told here too (review 2026-12-14, C4-10).
+      setNotice(`切り替えできません: ${String(error)}${conflicts
+        ? `。別の操作で同じ項目（${conflicts} 件）が変わっています。編集中の画面の値を残しています`
+        : ""}`);
     } finally {
       setSettingsBusy(false);
     }
@@ -584,7 +595,7 @@ function App() {
             </select>
           </>}
           {settings.punctuation?.mode === "local_ai" && <>
-            <Help className="field-title" title="句読点に使うAIモデル">AIを使うと、入力が約0.5〜3秒遅くなります（句読点のない部分が長いほど長め）。おすすめは gemma3:4b（qwen2.5:7b はさらに遅くなります）。</Help>
+            <Help className="field-title" title="句読点に使うAIモデル">AIを使うと、入力が約0.5〜2.5秒遅くなります（句読点のない部分が長いほど長め）。2.5秒で打ち切り、それまでに届いた部分だけAIの句読点を使います（残りは規則で付けます）。おすすめは gemma3:4b（qwen2.5:7b はさらに遅くなります）。</Help>
             <select className="field-select" aria-label="句読点に使うAIモデル" value={settings.punctuation.model} disabled={settingsBusy}
               onChange={(event) => setSettings({ ...settings, punctuation: { ...settings.punctuation!, model: event.target.value } })}>
               {[...new Set(["gemma3:4b", "qwen2.5:7b", settings.punctuation.model])].map((model) => <option key={model} value={model}>{model}</option>)}

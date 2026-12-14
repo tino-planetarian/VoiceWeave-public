@@ -59,3 +59,20 @@ test('only a save refused for a change elsewhere is retried (C3-06)', () => {
   assert.equal(merge.isRevisionConflict('設定が別の操作で変更されました。再読み込みしてください'), true);
   assert.equal(merge.isRevisionConflict(new Error('処理中です。音声入力が終わってから設定を保存してください')), false);
 });
+
+test('a save answer older than the screen is not taken, and edits made while saving stay', () => {
+  // Review 2026-12-14, C4-10.
+  const sent = { ...base, revision: 4 };
+  const result = { ...base, revision: 5 };
+  // A reload already brought revision 6.
+  assert.equal(merge.afterSave(sent, { ...base, revision: 6 }, { ...base, revision: 6 }, result), null);
+  // Nothing edited meanwhile: the saved settings.
+  assert.deepEqual(merge.afterSave(sent, sent, sent, result), { value: result, saved: result, conflicts: 0 });
+  // A word added while the save was on its way stays on screen, still unsaved.
+  const mine = { ...sent, dictionary: [...base.dictionary, { from: 'c', to: 'C' }] };
+  const taken = merge.afterSave(sent, mine, sent, result);
+  assert.equal(taken.value.dictionary.length, 2);
+  assert.equal(taken.value.revision, 5);
+  assert.equal(taken.saved.dictionary.length, 1);
+  assert.equal(taken.conflicts, 0);
+});

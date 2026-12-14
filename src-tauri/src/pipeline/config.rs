@@ -107,6 +107,7 @@ pub(super) fn spawn_punctuation(
     app: &App,
     punctuation: crate::settings::PunctuationSettings,
     text: String,
+    abandoned: super::compose::Abandon,
 ) -> std::thread::JoinHandle<(
     String,
     crate::diagnostics::PunctuationCalls,
@@ -114,7 +115,14 @@ pub(super) fn spawn_punctuation(
 )> {
     let endpoint = polish_endpoint(app);
     std::thread::spawn(move || {
-        crate::polish::punctuate_with_model(&endpoint, &punctuation.model, &text, PUNCTUATION_RUN)
+        crate::polish::punctuate_with_model(
+            &endpoint,
+            &punctuation.model,
+            &text,
+            PUNCTUATION_RUN,
+            crate::polish::PUNCTUATION_BUDGET,
+            &|| abandoned.is_set(),
+        )
     })
 }
 

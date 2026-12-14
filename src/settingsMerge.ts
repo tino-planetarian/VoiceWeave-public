@@ -56,6 +56,24 @@ export function isOlder(latest: { revision: number }, known: { revision: number 
   return !!known && latest.revision < known.revision;
 }
 
+/// What the screen shows after its own save came back (review 2026-12-14, C4-10): an
+/// answer older than what the screen already has is not taken (null); edits made on
+/// screen while the save was on its way stay, merged against what was sent (the sent
+/// values are saved now, not edits).
+export function afterSave<T extends { revision: number }>(
+  sent: T,
+  current: T | null | undefined,
+  known: T | null | undefined,
+  result: T,
+): { value: T; saved: T; conflicts: number } | null {
+  if (isOlder(result, known)) return null;
+  if (!current || sameValue({ ...current, revision: 0 }, { ...sent, revision: 0 })) {
+    return { value: result, saved: result, conflicts: 0 };
+  }
+  const merged = mergeSettings(sent, current, result);
+  return { value: merged.value, saved: result, conflicts: merged.conflicts.length };
+}
+
 /// The save was refused only because the settings were saved elsewhere meanwhile: the
 /// one error worth retrying with the file as it is now.
 export function isRevisionConflict(error: unknown): boolean {

@@ -177,7 +177,7 @@ export function PolishPanel({ value, disabled, clash, registered, onChange, onCa
         <option value="anthropic">Anthropic（外部・有料）</option>
         <option value="compare">比べる：OpenAI と Anthropic の両方で整形して並べる（試験用）</option>
       </select>
-      {provider !== "local" && <p className="detail">外部のAIを選ぶと、整形モードで録音した文章（文字だけ。音声は送りません）がそのサービスへ送られ、使った分だけ料金がかかります（1回あたり約0.06円、比べるときは2回分）。</p>}
+      {provider !== "local" && <p className="detail">外部のAIを選ぶと、整形・作文モードで録音した文章（文字だけ。音声は送りません）がそのサービスへ送られ、使った分だけ料金がかかります（1回あたり約0.06円、比べるときは2回分）。設定に応じて、話し手の分野・辞書の登録語と使う場面・分野の用語集・画面の言葉（見えているウィンドウの文字を最大2,000字。このPC内のAIが書いた文が見えているときは送りません）・作文の参考にするコピー中の文章と直前に作った文章も一緒に送ります。</p>}
       {(provider === "openai" || provider === "anthropic") && <Help title={<label>
         <input type="checkbox" checked={value.fallback ?? true} disabled={off}
           onChange={(event) => onChange({ ...value, fallback: event.target.checked })} />

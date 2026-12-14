@@ -51,11 +51,14 @@ const OPENERS: [(&str, &[char]); 20] = [
     ("つまり", &[]),
     ("また", &['は', 'も', 'ず', 'た']),
     // Spoken openings after a polite ending (…と思いますなので、…; the user, 2026-12-13).
-    ("なので", &['す']),
+    // なのではないか, なのであれば, なのでしょう, なのでも (A4-02).
+    ("なので", &['す', 'は', 'あ', 'し', 'も']),
     ("なのに", &[]),
-    ("だから", &[]),
+    // だからといって, だからこそ (review 2026-12-14, A4-02).
+    ("だから", &['と', 'こ']),
     ("それで", &['も', 'は']),
-    ("でも", &['あ', 'い', 'な']),
+    // でもう一つ, でもっと, でもし, でもと (A4-02).
+    ("でも", &['あ', 'い', 'な', 'う', 'っ', 'し', 'と']),
 ];
 
 /// Clause connectives that take a comma, with next characters that show the word is not
@@ -85,6 +88,8 @@ const RUNS_ON: [char; 21] = [
 ];
 /// A particle right before ます shows it is not the polite ending (利用者がますます増える).
 const NOT_BEFORE_MASU: [char; 10] = ['が', 'を', 'は', 'も', 'に', 'で', 'と', 'へ', 'の', 'や'];
+/// Verbs whose plain form ends in ます (目を覚ます, 冷ます): not the polite ending (A4-02).
+const MASU_VERBS: [char; 7] = ['覚', '冷', '済', '澄', '醒', '励', '悩'];
 /// At least this much must follow a full stop made from a polite ending alone, so a short
 /// afterthought (…お願いします本当に) is not cut off as a sentence of its own.
 const MIN_AFTER_SENTENCE: usize = 4;
@@ -100,20 +105,39 @@ fn polite_ending_at(chars: &[char], end: usize) -> bool {
             ends_with_at(chars, end, ending)
                 && !(*ending == "ます"
                     && end > len
-                    && NOT_BEFORE_MASU.contains(&chars[end - len - 1]))
+                    && (NOT_BEFORE_MASU.contains(&chars[end - len - 1])
+                        || MASU_VERBS.contains(&chars[end - len - 1])
+                        // ますます (review 2026-12-14, A4-02)
+                        || ends_with_at(chars, end - len, "ます")))
         })
 }
 
 /// After a comma the next word is a new phrase (よろしく, なお, しかし …), so it runs on only
-/// when nothing follows or a lone sentence-final particle does (…です、ね).
+/// when nothing follows, a lone sentence-final particle does (…です、ね), or a word that
+/// only continues a sentence (…ます ので, …です か, …なんです って; review 2026-12-14,
+/// A4-02/C4-08).
 fn runs_on_after_comma(chars: &[char], start: usize) -> bool {
+    const CONTINUES: [&str; 6] = ["ので", "のに", "って", "けど", "けれど", "から"];
+    // Characters no word starts with (small kana, ん, ー, を).
+    const NO_WORD_STARTS: [char; 17] = [
+        'っ', 'ゃ', 'ゅ', 'ょ', 'ぁ', 'ぃ', 'ぅ', 'ぇ', 'ぉ', 'ん', 'ー', 'を', 'ッ', 'ャ', 'ュ',
+        'ョ', 'ン',
+    ];
+    let alone = |at: usize| {
+        chars
+            .get(at)
+            .is_none_or(|next| MARKS.contains(next) || next.is_whitespace())
+    };
     match chars.get(start) {
         None => true,
         Some(c) if c.is_whitespace() => true,
-        Some('ね' | 'よ' | 'な' | 'わ') => chars
-            .get(start + 1)
-            .is_none_or(|next| MARKS.contains(next) || next.is_whitespace()),
-        Some(_) => false,
+        Some(c) if NO_WORD_STARTS.contains(c) => true,
+        Some('ね' | 'よ' | 'な' | 'わ') => alone(start + 1),
+        // …です か / …ですか？ / …ですかも, not かなり or 価格
+        Some('か') => alone(start + 1) || matches!(chars.get(start + 1), Some('ら' | 'も' | 'ね')),
+        Some(_) => CONTINUES
+            .iter()
+            .any(|word| starts_with_at(chars, start, word)),
     }
 }
 
@@ -153,12 +177,19 @@ fn starts_with_at(chars: &[char], start: usize, word: &str) -> bool {
 
 /// Punctuate one mark-free run. Returns the run with marks inserted. In a short run
 /// (`commas` false) only sentences are closed; commas need the long run's context.
-fn punctuate_run(chars: &[char], commas: bool, rules: &mut Vec<&'static str>) -> Vec<char> {
+/// `sentence_start`: the run begins a sentence (not after a 、 or a pause in one; review
+/// 2026-12-14, A4-02: …ですが、でもう一つ became でも、う一つ).
+fn punctuate_run(
+    chars: &[char],
+    commas: bool,
+    sentence_start: bool,
+    rules: &mut Vec<&'static str>,
+) -> Vec<char> {
     let mut out: Vec<char> = Vec::with_capacity(chars.len() + 8);
-    // Where the current fragment began, and whether it begins a sentence (a run start or
-    // right after an inserted full stop), which is the only place an opener takes a comma.
+    // Where the current fragment began, and whether it begins a sentence (a sentence's
+    // start or right after an inserted full stop), the only place an opener takes a comma.
     let mut fragment_start = 0_usize;
-    let mut sentence_start = true;
+    let mut sentence_start = sentence_start;
     for i in 0..=chars.len() {
         if i > 0 && i < chars.len() {
             let before = i - fragment_start;
@@ -216,9 +247,19 @@ fn punctuate_run(chars: &[char], commas: bool, rules: &mut Vec<&'static str>) ->
 }
 
 /// Japanese letters (kana, kanji, the long-vowel mark): a space between two of them is a
-/// pause the recognizer wrote as a space instead of a mark.
+/// pause the recognizer wrote as a space instead of a mark. Not the kana-block symbols
+/// (・ ゛ ゜ ゠; review 2026-12-14, A4-02: 「・ 項目」 became 「・、項目」).
 fn is_japanese(c: char) -> bool {
-    matches!(c, '\u{3041}'..='\u{30FF}' | '\u{3400}'..='\u{9FFF}' | '々')
+    matches!(
+        c,
+        '\u{3041}'..='\u{3096}'
+            | 'ゝ'
+            | 'ゞ'
+            | '\u{30A1}'..='\u{30FA}'
+            | '\u{30FC}'..='\u{30FE}'
+            | '\u{3400}'..='\u{9FFF}'
+            | '々'
+    )
 }
 
 /// Insert punctuation into unmarked runs, and close sentences left open with a comma or a
@@ -239,7 +280,11 @@ pub fn punctuate(raw: &str) -> ProcessedText {
     let flush = |run: &mut Vec<char>, result: &mut String, rules: &mut Vec<&'static str>| {
         if run.iter().any(|&c| is_japanese(c)) {
             let commas = run.len() >= MIN_RUN_CHARS;
-            result.extend(punctuate_run(run, commas, rules));
+            let sentence_start = result
+                .chars()
+                .last()
+                .is_none_or(|c| matches!(c, '。' | '？' | '！' | '?' | '!' | '\n'));
+            result.extend(punctuate_run(run, commas, sentence_start, rules));
         } else {
             result.extend(run.iter());
         }
@@ -386,7 +431,9 @@ pub fn tidy_marks(text: &str) -> String {
         if index > 0 {
             out.push('\n');
         }
-        let line = line.trim_start_matches(['、', '。', '，', '．']);
+        // Only 、 and 。: a fullwidth ， or ． may be the user's own (．5; review
+        // 2026-12-14, C4-08).
+        let line = line.trim_start_matches(['、', '。']);
         let mut last: Option<char> = None;
         for c in line.chars() {
             let mark = matches!(c, '、' | '。');
@@ -594,6 +641,63 @@ pub fn remove_fillers(text: &str) -> (String, usize) {
         }
     }
     (output, removed)
+}
+
+#[cfg(test)]
+mod word_boundary_tests {
+    use super::*;
+
+    fn text(raw: &str) -> String {
+        punctuate(raw).text
+    }
+
+    /// Review 2026-12-14, A4-02 and C4-08: no mark inside a word or a running sentence.
+    #[test]
+    fn marks_do_not_cut_words_or_running_sentences() {
+        for (raw, never) in [
+            ("資料を送ります ので確認してください", "ます。"),
+            ("会議は三時からです か", "です。"),
+            ("そうなんです って言われました", "です。"),
+            ("そう思います、けど少し心配です", "ます。"),
+            (
+                "確認しましたでもう一つ気になる点があるので見てもらえますか",
+                "でも、",
+            ),
+            (
+                "でもっとよく見ると違いがあるのでもう一度確認してみてください",
+                "でも、",
+            ),
+            (
+                "それはなのではないかと思うので一度確認してもらえると助かります",
+                "なので、",
+            ),
+            (
+                "だからといってすぐに変えるわけにもいかないので少し様子を見ます",
+                "だから、",
+            ),
+            ("・ 項目の一覧を見てください", "・、"),
+        ] {
+            let out = text(raw);
+            assert!(!out.contains(never), "{raw} → {out}");
+            assert_eq!(
+                out.replace(['、', '。'], "").replace(' ', ""),
+                raw.replace(['、', '。', ' '], "")
+            );
+        }
+        // An opener after a 、 is inside a sentence: no comma after it.
+        assert!(
+            !text("資料は確認しましたが、でもう少し時間をくださいとのことでした")
+                .contains("でも、")
+        );
+        // A new phrase after a polite ending and a pause still closes the sentence.
+        assert_eq!(
+            text("送ります よろしくお願いします"),
+            "送ります。よろしくお願いします"
+        );
+        assert_eq!(text("三時からです 価格は後で"), "三時からです。価格は後で");
+        // The user's own fullwidth marks stay.
+        assert_eq!(tidy_marks("．５の値"), "．５の値");
+    }
 }
 
 #[cfg(test)]
@@ -878,7 +982,8 @@ mod tests {
         }
         // ます glued to a particle is not the polite ending (利用者がますます増える).
         let out = text("このアプリを使っている利用者がますます増えているので対応を考えたいです");
-        assert!(!out.contains("が。"), "{out}");
+        assert!(!out.contains("ます。"), "{out}");
+        assert!(!text("夜中に目を覚ます音がしたので確認しに行きました").contains("ます。"));
         // A short afterthought is not cut off as a sentence of its own.
         assert_eq!(
             text("まずいことになりましたのでどうにかしてくださいお願いします本当に"),

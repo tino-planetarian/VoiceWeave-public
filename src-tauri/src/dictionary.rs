@@ -130,9 +130,94 @@ pub fn apply_aliases(text: &str, entries: &[DictionaryEntry]) -> (String, usize)
     (output, replaced)
 }
 
+/// The user's terms written with a space (山田 太郎) as they were entered: the rule
+/// punctuation reads a space between Japanese letters as a pause and writes 、 or 。 there
+/// (review 2026-12-14, A4-02). Run after the punctuation; nothing else changes.
+pub fn keep_term_spaces(text: &str, entries: &[DictionaryEntry]) -> String {
+    let mut text = text.to_owned();
+    for entry in entries.iter().filter(|entry| entry.enabled) {
+        let pieces: Vec<Vec<char>> = entry
+            .term
+            .split(char::is_whitespace)
+            .filter(|piece| !piece.is_empty())
+            .map(|piece| piece.chars().collect())
+            .collect();
+        if pieces.len() < 2 || !entry.term.contains(char::is_whitespace) {
+            continue;
+        }
+        let chars: Vec<char> = text.chars().collect();
+        let mut out = String::with_capacity(text.len());
+        let mut index = 0;
+        while index < chars.len() {
+            match spaced_term_at(&chars, index, &pieces) {
+                Some(end) => {
+                    out.push_str(&entry.term);
+                    index = end;
+                }
+                None => {
+                    out.push(chars[index]);
+                    index += 1;
+                }
+            }
+        }
+        text = out;
+    }
+    text
+}
+
+/// Where a term's pieces, separated by spaces or by one 、/。 in their place, end in
+/// `chars` when they start at `start`.
+fn spaced_term_at(chars: &[char], start: usize, pieces: &[Vec<char>]) -> Option<usize> {
+    let mut at = start;
+    for (number, piece) in pieces.iter().enumerate() {
+        if number > 0 {
+            let gap_start = at;
+            while chars
+                .get(at)
+                .is_some_and(|c| c.is_whitespace() && *c != '\n')
+            {
+                at += 1;
+            }
+            if matches!(chars.get(at), Some('、' | '。')) {
+                at += 1;
+                while chars
+                    .get(at)
+                    .is_some_and(|c| c.is_whitespace() && *c != '\n')
+                {
+                    at += 1;
+                }
+            }
+            if at == gap_start {
+                return None;
+            }
+        }
+        if chars.get(at..at + piece.len())? != piece.as_slice() {
+            return None;
+        }
+        at += piece.len();
+    }
+    Some(at)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_spaced_term_keeps_its_space_after_the_punctuation() {
+        let entries = vec![entry("山田 太郎", &["やまだたろう"], true)];
+        let (text, _) = apply_aliases("今日はやまだたろうさんと会いました", &entries);
+        let text = crate::postprocess::punctuate(&text).text;
+        // Review 2026-12-14, A4-02.
+        assert_eq!(
+            keep_term_spaces(&text, &entries),
+            "今日は山田 太郎さんと会いました"
+        );
+        assert_eq!(keep_term_spaces("山田。太郎", &entries), "山田 太郎");
+        // Only the term: other pauses keep their marks.
+        assert_eq!(keep_term_spaces("山田、次郎", &entries), "山田、次郎");
+        assert_eq!(keep_term_spaces("山田太郎", &entries), "山田太郎");
+    }
 
     #[test]
     fn a_term_without_hint_still_spells_drafts_but_is_not_a_hint() {
