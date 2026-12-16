@@ -1263,6 +1263,7 @@ async fn serve(
                         }))
                     && !english_session
                     && streaming_enabled(&app)
+                    && streams_while_speaking(worker.selection().map(|model| model.preset.as_str()), worker.device())
                 {
                     next_stream_step = Instant::now() + Duration::from_secs(1);
                     if stream.is_none() {

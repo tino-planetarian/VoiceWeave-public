@@ -1374,6 +1374,39 @@ pub fn unload(endpoint: &str, model: &str) -> Result<(), PolishError> {
     .map(|_| ())
 }
 
+/// The size in MB that Ollama lists for `model` in an /api/tags or /api/ps answer
+/// ("gemma3" is listed as "gemma3:latest"). None when it is not listed.
+fn listed_size_mb(answer: &[u8], model: &str) -> Option<u64> {
+    let value: serde_json::Value = serde_json::from_slice(answer).ok()?;
+    let latest = format!("{model}:latest");
+    value["models"].as_array()?.iter().find_map(|entry| {
+        let name = entry["name"].as_str().or_else(|| entry["model"].as_str())?;
+        (name == model || name == latest)
+            .then(|| entry["size"].as_u64())
+            .flatten()
+            .map(|bytes| bytes / (1024 * 1024))
+    })
+}
+
+/// Whether `model` is loaded now (Ollama's /api/ps): Some(true/false), or None when Ollama
+/// did not answer within `timeout`.
+pub fn is_loaded(endpoint: &str, model: &str, timeout: Duration) -> Option<bool> {
+    let address = loopback_endpoint(endpoint).ok()?;
+    let body = exchange(address, "GET", "/api/ps", None, timeout).ok()?;
+    serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()?
+        .get("models")?;
+    Some(listed_size_mb(&body, model).is_some())
+}
+
+/// The size of `model` on disk in MB (Ollama's /api/tags), about what it takes in memory
+/// when loaded. None when Ollama did not answer within `timeout` or does not have it.
+pub fn model_size_mb(endpoint: &str, model: &str, timeout: Duration) -> Option<u64> {
+    let address = loopback_endpoint(endpoint).ok()?;
+    let body = exchange(address, "GET", "/api/tags", None, timeout).ok()?;
+    listed_size_mb(&body, model)
+}
+
 /// Model names Ollama has downloaded, for the settings screen.
 pub fn installed_models(endpoint: &str) -> Result<Vec<String>, PolishError> {
     installed_models_within(endpoint, Duration::from_secs(5))
@@ -1401,6 +1434,21 @@ pub fn installed_models_within(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_model_size_is_read_from_the_list_by_its_name_or_latest() {
+        let tags = br#"{"models":[{"name":"qwen2.5:7b","size":4683087332},{"name":"gemma3:latest","size":3338801804}]}"#;
+        assert_eq!(super::listed_size_mb(tags, "qwen2.5:7b"), Some(4466));
+        assert_eq!(super::listed_size_mb(tags, "gemma3"), Some(3184));
+        assert_eq!(super::listed_size_mb(tags, "gemma3:4b"), None);
+        let ps = br#"{"models":[{"name":"gemma3:4b","model":"gemma3:4b","size":4200000000}]}"#;
+        assert_eq!(super::listed_size_mb(ps, "gemma3:4b"), Some(4005));
+        assert_eq!(
+            super::listed_size_mb(br#"{"models":[]}"#, "gemma3:4b"),
+            None
+        );
+        assert_eq!(super::listed_size_mb(b"not json", "gemma3:4b"), None);
+    }
+
     #[test]
     fn only_commas_after_plain_endings_are_asked_about_and_only_they_become_full_stops() {
         let text = "今日は朝から雨だった、駅まで歩いたので、靴が濡れた、たら、午後は晴れた";

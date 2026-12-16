@@ -604,7 +604,7 @@ function App() {
               <input type="checkbox" checked={settings.punctuation.auto_rules_when_low_memory ?? true} disabled={settingsBusy}
                 onChange={(event) => setSettings({ ...settings, punctuation: { ...settings.punctuation!, auto_rules_when_low_memory: event.target.checked } })} />
               パソコンのメモリが足りないときは、自動で「規則」にしてAIを止める
-            </label>}>メモリの使用率が90%を超える（または空きが約1GB未満）と、その間だけ規則で句読点を打ち、AIをメモリから降ろします。そのような状態が続くと、録音の右下に、設定を「規則」に切り替えるかどうかの確認が1度だけ出ます。</Help>
+            </label>}>メモリの空きが「AIモデルの大きさ＋約1.5GB」より少ない（モデルを読み込み済みなら約1.5GB未満）か、仮想メモリの残りが約2GB未満のとき、その間だけ規則で句読点を打ち、AIをメモリから降ろします。割合ではなく量で決めるので、メモリの多いPCで使用率が高く見えても、空きが十分なら止めません。そのような状態が続くと、録音の右下に、設定を「規則」に切り替えるかどうかの確認が1度だけ出ます。</Help>
             {settings.polish?.endpoint && <OllamaGuide endpoint={settings.polish.endpoint} model={settings.punctuation.model} />}
             {nvidiaGpu === false && <p className="detail warning">このPCにはNVIDIAのGPUがないため、AIはCPUで動きます。句読点のたびに数秒かかり、録音が途切れやすくなるため、おすすめしません（「規則」で十分です）。</p>}
             {settings.recognition.preset === "accurate" && (settings.punctuation.model.startsWith("gemma3:4b")
@@ -726,13 +726,15 @@ function App() {
                 onChange={(event) => setSettings({ ...settings, streaming: event.target.checked })} />
               話しながら裏で認識しておく（長く話しても、話し終えてからの待ち時間が増えない）
             </label>}><p>話している間に少しずつ先に認識しておくので、長く話しても、話し終えてから入力されるまでの待ちが増えません。入力は話し終えたときに1回だけ。不審な点があれば録音全体を処理し直します。</p>
-              <p>NVIDIAのGPUがあるPCでは、オンのままがおすすめです。GPUのないPCで標準・高精度のモデルを使うときは、認識が話す速さに追いつかず、待ちが縮まらないうえに、話している間PCの力を使い切って録音が途切れやすくなるため、オフをおすすめします（Parakeet 日本語は、オンのままで構いません）。録音が途切れる・認識がおかしいときに、オフにして変わるかを試す使い方もできます。</p></Help>
+              <p>NVIDIAのGPUがあるPCでは、オンのままがおすすめです。GPUのないPC（認識がCPUで動くとき）で標準・高精度のモデルを使うときは、認識が話す速さに追いつかず、待ちが縮まらないうえに、話している間PCの力を使い切って録音が途切れやすくなるため、オンのままでも自動で使いません（Parakeet 日本語はCPU向けなので使います）。録音が途切れる・認識がおかしいときに、オフにして変わるかを試す使い方もできます。</p></Help>
             <Help title={<label>
               <input type="checkbox" checked={settings.live_preview ?? false}
                 disabled={settingsBusy || cloudMode || !(settings.streaming ?? true)}
                 onChange={(event) => setSettings({ ...settings, live_preview: event.target.checked })} />
               話している途中の文字を、録音中の表示に出す（試験中）
             </label>}>話しかけの部分も約1秒ごとに仮に認識して薄い色で表示し、話の切れ目で確定した文字に置き換えます。表示のためだけで、入力される文章は変わりません（句読点・整形は入力時に付きます）。話している間のGPUの負担が増えます。</Help>
+            {nvidiaGpu === false && !cloudMode && (settings.streaming ?? true) && settings.recognition.preset !== "parakeet-ja"
+              && <p className="detail">このPCにはNVIDIAのGPUがないため、標準・高精度のモデルでは話しながらの認識を自動で使いません（話し終えてからまとめて認識します）。</p>}
             {settings.recognition.preset === "parakeet-ja" && <p className="detail warning">試験中のモデルです。CPUで動き（GPUは使いません）、画面の言葉による2回目の認識などWhisper向けの工夫は使いません。辞書の手がかりも使いません（置き換えは効きます）。</p>}
             {!installed("accurate") && <div className="alias-row">
               <button type="button" disabled={modelInstalling} onClick={() => installModel("accurate")}>高精度モデルを導入（約3GB）</button>

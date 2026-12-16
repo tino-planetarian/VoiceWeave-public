@@ -156,6 +156,18 @@ test('removed hesitations are shown as a count only when the option was on', () 
   assert.doesNotMatch(render({ revision: 14, latest, last_error: null }), /言いよどみ/);
 });
 
+test('memory is called short by the amount left, not the percentage', () => {
+  // 40 GB PC, 2026-12-15: high commit percentage but 8 GB left, 14 GB free.
+  const roomy = render({ revision: 40, latest: { ...latest, memory_start: { load_percent: 63, available_mb: 14700, commit_percent: 84, commit_free_mb: 8100 } }, last_error: null });
+  assert.match(roomy, /空き 14\.4 GB · 仮想メモリ 84%（残り 7\.9 GB）/);
+  assert.doesNotMatch(roomy, /メモリ不足/);
+  const short = render({ revision: 41, latest: { ...latest, memory_end: { load_percent: 70, available_mb: 6000, commit_percent: 96, commit_free_mb: 1000 } }, last_error: null });
+  assert.match(short, /処理完了時のメモリ: .*（メモリ不足/);
+  // Records from before the committed memory left was kept go by the free memory.
+  const old = render({ revision: 42, latest: { ...latest, memory_start: { load_percent: 95, available_mb: 900, commit_percent: 97 } }, last_error: null });
+  assert.match(old, /仮想メモリ 97%（メモリ不足/);
+});
+
 test('recent errors, slow recordings and gap counts are listed and copied, numbers only', () => {
   const snapshot = {
     revision: 3, latest: null, last_error: null, last_empty: null,

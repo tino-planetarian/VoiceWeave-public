@@ -105,7 +105,7 @@ function slowLine(record: SlowRecord) {
   if (record.audio_ms != null) parts.push(`録音 ${(record.audio_ms / 1000).toFixed(1)} 秒`);
   if (record.worker_ms != null) parts.push(`認識の往復 ${seconds(record.worker_ms)}`);
   if (record.path === "short_fallback") parts.push(`通常処理に切り替え${record.fallback_reason ? `（${reasonLabels[record.fallback_reason]}）` : ""}`);
-  if (record.memory) parts.push(`メモリ ${record.memory.load_percent}%（仮想 ${record.memory.commit_percent}%）`);
+  if (record.memory) parts.push(`メモリ ${record.memory.load_percent}%（空き ${(record.memory.available_mb / 1024).toFixed(1)} GB、仮想 ${record.memory.commit_percent}%）`);
   if (record.gpu) parts.push(`GPU空き ${((record.gpu.total_mb - record.gpu.used_mb) / 1024).toFixed(1)} GB${record.gpu.ollama ? "（Ollama使用中）" : ""}`);
   if (record.retry_ms != null) parts.push(`再準備 ${seconds(record.retry_ms)}`);
   if (record.punctuation_ms != null) parts.push(`句読点 ${seconds(record.punctuation_ms)}`);
@@ -134,11 +134,17 @@ function gapLines(gaps: GapStats) {
   return lines;
 }
 
-// Same limits as the automatic fall-back to the rules (src-tauri/src/memory_gate.rs).
+// Same limits as is_tight in src-tauri/src/memory_gate.rs (free 1.5 GB, committed memory
+// left 2 GB): amounts, so a large PC at a high percentage is not called short.
+function memoryTight(memory: MemoryState) {
+  return memory.available_mb < 1536 || (memory.commit_free_mb != null && memory.commit_free_mb < 2048);
+}
+function commitLine(memory: MemoryState) {
+  return `仮想メモリ ${memory.commit_percent}%${memory.commit_free_mb != null ? `（残り ${(memory.commit_free_mb / 1024).toFixed(1)} GB）` : ""}`;
+}
 function memoryLine(memory: MemoryState) {
-  const tight = memory.load_percent >= 90 || memory.commit_percent >= 92 || memory.available_mb < 1024;
-  return `使用率 ${memory.load_percent}% · 空き ${(memory.available_mb / 1024).toFixed(1)} GB · 仮想メモリ ${memory.commit_percent}%`
-    + (tight ? "（メモリ不足。認識が遅くなったり、録音が途切れたりするおそれ）" : "");
+  return `使用率 ${memory.load_percent}% · 空き ${(memory.available_mb / 1024).toFixed(1)} GB · ${commitLine(memory)}`
+    + (memoryTight(memory) ? "（メモリ不足。認識が遅くなったり、録音が途切れたりするおそれ）" : "");
 }
 function memoryLines(latest: { memory_start?: MemoryState | null; memory_end?: MemoryState | null }) {
   const lines: string[] = [];
@@ -283,7 +289,7 @@ export function diagnosticsText(snapshot: DiagnosticsSnapshot | null): string {
   if (failure) {
     lines.push("", `最後のエラー（試行 ${failure.attempt}）: ${stageLabels[failure.stage] ?? failure.stage} / ${failure.code}${failure.backend_kind ? ` / ${failure.backend_kind}` : ""}`);
     if (failure.fault_position) lines.push(`  発生位置: 録音開始から ${(failure.fault_position.audio_ms / 1000).toFixed(2)} 秒 / 音声受信 ${failure.fault_position.callback} 回目の後 / 欠落通知 ${failure.fault_position.xruns} 回${laterFaults(failure.fault_position.later_faults)}`);
-    if (failure.memory) lines.push(`  メモリ: 使用率 ${failure.memory.load_percent}% / 空き ${(failure.memory.available_mb / 1024).toFixed(1)} GB / 仮想メモリ ${failure.memory.commit_percent}%`);
+    if (failure.memory) lines.push(`  メモリ: 使用率 ${failure.memory.load_percent}% / 空き ${(failure.memory.available_mb / 1024).toFixed(1)} GB / ${commitLine(failure.memory)}`);
     if (failure.gpu) lines.push(`  GPUメモリ: ${gpuLine(failure.gpu)}`);
   }
   if (snapshot.history_problem) lines.push("", historyProblemLabels[snapshot.history_problem]);
@@ -400,8 +406,8 @@ export function DiagnosticsPanel({ snapshot }: { snapshot: DiagnosticsSnapshot |
         · この録音での欠落通知: {failure.fault_position.xruns} 回
         {failure.fault_position.later_faults ? ` · その後のエラー: ${failure.fault_position.later_faults} 回（種類は最初のエラーで判断）` : ""}</p>}
       {failure.memory && <p className="detail">
-        そのときのメモリ: 使用率 {failure.memory.load_percent}% · 空き {(failure.memory.available_mb / 1024).toFixed(1)} GB · 仮想メモリの使用 {failure.memory.commit_percent}%
-        {(failure.memory.load_percent >= 90 || failure.memory.commit_percent >= 90) && "（メモリ不足の可能性が高い）"}</p>}
+        そのときのメモリ: 使用率 {failure.memory.load_percent}% · 空き {(failure.memory.available_mb / 1024).toFixed(1)} GB · {commitLine(failure.memory)}
+        {memoryTight(failure.memory) && "（メモリ不足の可能性が高い）"}</p>}
       {failure.gpu && <p className="detail">そのときのGPUメモリ: {gpuLine(failure.gpu)}</p>}
     </div>}
     {snapshot?.recent_errors?.length ? <div className="diagnostic-summary">

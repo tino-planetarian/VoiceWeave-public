@@ -155,28 +155,31 @@ fn largest(mut totals: Vec<(String, u64)>, count: usize) -> Vec<AppMemory> {
 mod tests {
     use super::*;
 
-    fn memory(load_percent: u32, commit_percent: u32, available_mb: u64) -> MemoryState {
+    fn memory(load_percent: u32, commit_free_mb: u64, available_mb: u64) -> MemoryState {
         MemoryState {
             load_percent,
             available_mb,
-            commit_percent,
+            commit_percent: 0,
+            commit_free_mb: Some(commit_free_mb),
         }
     }
 
     #[test]
     fn advice_only_when_short_and_mentions_the_cloud_on_a_small_pc() {
-        assert_eq!(advice_for(memory(73, 82, 4_000), Some(16_384)), None);
+        assert_eq!(advice_for(memory(73, 8_000, 4_000), Some(16_384)), None);
+        // A large PC with a high percentage in use but gigabytes free is not short.
+        assert_eq!(advice_for(memory(91, 8_000, 3_600), Some(40_960)), None);
         assert_eq!(
-            advice_for(memory(91, 89, 1_400), Some(16_384)),
+            advice_for(memory(91, 8_000, 1_400), Some(16_384)),
             Some(ADVICE)
         );
         // Commit nearly full (seen 2026-12-06: 96 %) counts as short.
         assert_eq!(
-            advice_for(memory(87, 96, 2_000), Some(16_384)),
+            advice_for(memory(87, 1_000, 2_000), Some(16_384)),
             Some(ADVICE)
         );
         assert_eq!(
-            advice_for(memory(92, 90, 600), Some(8_192)),
+            advice_for(memory(92, 3_000, 600), Some(8_192)),
             Some(ADVICE_SMALL_PC)
         );
     }

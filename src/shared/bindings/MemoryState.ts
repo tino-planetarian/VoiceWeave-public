@@ -8,4 +8,9 @@ load_percent: number, available_mb: number,
 /**
  * Committed memory (RAM plus page file) in use, in percent of the limit.
  */
-commit_percent: number, };
+commit_percent: number, 
+/**
+ * Committed memory still available before the limit, in MB. Absent in records
+ * written before 2026-12-15.
+ */
+commit_free_mb: number | null, };

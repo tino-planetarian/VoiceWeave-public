@@ -83,6 +83,15 @@ pub(super) fn streaming_enabled(app: &App) -> bool {
     })
 }
 
+/// Whether the loaded recognizer is fit for recognition while speaking. Whisper on the
+/// CPU cannot keep up with speech: a 5 s part took about 6 s on an office-class CPU, the
+/// wait after stopping did not shrink, and the CPU was busy all through the recording
+/// (VALIDATION 2026-10-17), so it is skipped there whatever the setting. Parakeet is made
+/// for the CPU and keeps it.
+pub(super) fn streams_while_speaking(preset: Option<&str>, device: Option<&str>) -> bool {
+    !(preset.is_some_and(|preset| models::engine(preset) == "whisper") && device == Some("cpu"))
+}
+
 /// "クラウドで認識": recordings go to Groq; this PC's recognizer is only the fallback.
 pub(super) fn cloud_mode(app: &App) -> bool {
     app.settings()
@@ -135,6 +144,30 @@ pub(super) fn punctuation_settings(app: &App) -> Option<crate::settings::Punctua
 pub(super) static MEMORY_GATE: Mutex<crate::memory_gate::Gate> =
     Mutex::new(crate::memory_gate::Gate::new());
 
+/// Model sizes already asked of Ollama (they change only when a model is downloaded again).
+static MODEL_SIZES: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
+/// How long the memory check waits for Ollama: it runs as a recording starts and ends.
+const OLLAMA_ASK_TIMEOUT: Duration = Duration::from_millis(400);
+
+/// Memory the punctuation model still needs, in MB: 0 when it is loaded already, its size
+/// otherwise, and 0 when Ollama does not answer (the model cannot be used then anyway).
+fn model_still_needs_mb(endpoint: &str, model: &str) -> u64 {
+    if crate::polish::is_loaded(endpoint, model, OLLAMA_ASK_TIMEOUT) != Some(false) {
+        return 0;
+    }
+    let mut sizes = MODEL_SIZES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((_, size)) = sizes.iter().find(|(name, _)| name == model) {
+        return *size;
+    }
+    let Some(size) = crate::polish::model_size_mb(endpoint, model, OLLAMA_ASK_TIMEOUT) else {
+        return 0;
+    };
+    sizes.push((model.to_owned(), size));
+    size
+}
+
 /// The local-AI punctuation settings, or None when the rules are to be used: the user
 /// chose the rules, or the PC is short of memory (unless the user turned that off).
 /// `recording`: a finished recording is asking (counted toward the question to the user).
@@ -152,10 +185,11 @@ pub(super) fn punctuation_settings_gated(
     if !punctuation.auto_rules_when_low_memory {
         return Some(punctuation);
     }
+    let model_mb = model_still_needs_mb(&polish_endpoint(app), &punctuation.model);
     let (short, event) = MEMORY_GATE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .observe(crate::diagnostics::MemoryState::now(), recording);
+        .observe(crate::diagnostics::MemoryState::now(), model_mb, recording);
     if event != Event::Nothing {
         // Take the model off now: it is the largest user of memory.
         let (endpoint, model) = (polish_endpoint(app), punctuation.model.clone());
@@ -386,4 +420,21 @@ pub(super) async fn apply_settings(
         };
         format!("{}。{}", failure.message, recovery)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::streams_while_speaking;
+
+    #[test]
+    fn whisper_on_the_cpu_does_not_recognize_while_speaking() {
+        assert!(streams_while_speaking(Some("standard"), Some("cuda")));
+        assert!(streams_while_speaking(Some("accurate"), Some("cuda")));
+        assert!(!streams_while_speaking(Some("standard"), Some("cpu")));
+        assert!(!streams_while_speaking(Some("accurate"), Some("cpu")));
+        // Parakeet is made for the CPU.
+        assert!(streams_while_speaking(Some("parakeet-ja"), Some("cpu")));
+        // Nothing loaded yet: the setting alone decides.
+        assert!(streams_while_speaking(None, None));
+    }
 }

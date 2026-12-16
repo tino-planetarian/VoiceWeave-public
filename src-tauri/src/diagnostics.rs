@@ -147,6 +147,10 @@ pub struct MemoryState {
     pub available_mb: u64,
     /// Committed memory (RAM plus page file) in use, in percent of the limit.
     pub commit_percent: u32,
+    /// Committed memory still available before the limit, in MB. Absent in records
+    /// written before 2026-12-15.
+    #[serde(default)]
+    pub commit_free_mb: Option<u64>,
 }
 
 impl MemoryState {
@@ -164,6 +168,7 @@ impl MemoryState {
             load_percent: status.dwMemoryLoad,
             available_mb: status.ullAvailPhys / (1024 * 1024),
             commit_percent: (used_commit * 100 / status.ullTotalPageFile) as u32,
+            commit_free_mb: Some(status.ullAvailPageFile / (1024 * 1024)),
         })
     }
 }
@@ -1473,6 +1478,7 @@ mod tests {
             load_percent: 92,
             available_mb: 1_200,
             commit_percent: 90,
+            commit_free_mb: Some(1_800),
         };
         for attempt in 1..=7 {
             store.failed(FailureReport {
@@ -1550,6 +1556,12 @@ mod tests {
         let kept = &restarted.recent_slow[0];
         assert_eq!(kept.cloud_fallback, Some(crate::cloud::CloudError::Timeout));
         assert_eq!(kept.local_used, Some(true));
+        // The committed memory left is kept with errors and slow recordings (2026-12-15).
+        assert_eq!(restarted.recent_errors[0].report.memory, Some(memory));
+        assert_eq!(
+            kept.memory.and_then(|kept| kept.commit_free_mb),
+            Some(1_800)
+        );
         let trace = &kept.cloud_attempts.as_ref().expect("cloud steps kept")[0];
         assert_eq!(trace.stopped_in, Some(crate::cloud::Step::Send));
         assert!(trace.abandoned);
@@ -1680,7 +1692,8 @@ mod tests {
             let memory = json[key]
                 .as_object()
                 .expect("memory is exported as numbers");
-            assert_eq!(memory.len(), 3);
+            assert_eq!(memory.len(), 4);
+            assert!(memory.values().all(serde_json::Value::is_number));
         }
     }
 
