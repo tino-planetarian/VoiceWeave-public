@@ -466,6 +466,8 @@ pub struct CapturedAudio {
     /// copied, never typed, since words near the gap may be missing.
     pub mid_xrun: bool,
     pub max_duration_reached: bool,
+    /// The loudest moment and samples near full scale, before resampling (numbers only).
+    pub peak: Option<crate::diagnostics::PeakDetail>,
 }
 
 /// An input device as the settings screen lists it. The id is CPAL's persistent
@@ -709,9 +711,20 @@ impl AudioCapture {
             if samples.frame_len(self.shared.channels) < (self.sample_rate as usize * 3 / 10) {
                 return Err(AudioError::TooShort);
             }
-            let samples = resample_mono(samples.into_mono(self.shared.channels), self.sample_rate)?;
+            let mono = samples.into_mono(self.shared.channels);
+            let fault_frames = self.shared.fault_frames.load(Ordering::Acquire);
+            let peak = crate::diagnostics::peak_detail(
+                &mono,
+                self.sample_rate,
+                self.shared.startup_xruns.load(Ordering::Acquire),
+                self.shared.startup_frames,
+                (fault_frames != usize::MAX).then_some(fault_frames),
+                self.shared.xruns.load(Ordering::Acquire),
+            );
+            let samples = resample_mono(mono, self.sample_rate)?;
             Ok(CapturedAudio {
                 samples,
+                peak: Some(peak),
                 startup_xrun: self.shared.startup_xruns.load(Ordering::Acquire) != 0,
                 mid_xrun: self.shared.mid_xrun.load(Ordering::Acquire),
                 max_duration_reached: self.shared.max_duration_reached.load(Ordering::Acquire),
@@ -753,7 +766,13 @@ pub fn resample_mono(samples: Vec<f32>, input_rate: u32) -> Result<Vec<f32>, Aud
     let output = resampler
         .process_all(&input, input_len, None)
         .map_err(|_| AudioError::ConversionFailed)?;
-    Ok(output.take_data())
+    // Resampling rings past full scale around clipped input (a sound at 0 dB); the
+    // worker refuses any sample beyond ±1.0, so one loud moment lost a whole recording.
+    let mut samples = output.take_data();
+    for sample in &mut samples {
+        *sample = sample.clamp(-1.0, 1.0);
+    }
+    Ok(samples)
 }
 
 #[cfg(test)]
@@ -798,6 +817,17 @@ mod tests {
             assert!(output.iter().all(|x| x.is_finite()));
             assert!(output[output.len() - 100..].iter().any(|x| x.abs() > 0.1));
         }
+    }
+
+    #[test]
+    fn clipped_input_stays_within_full_scale_after_resampling() {
+        // A square wave at full scale (a clipped loud sound) rings past ±1.0 when resampled.
+        let samples: Vec<f32> = (0..48_000)
+            .map(|i| if (i / 40) % 2 == 0 { 1.0 } else { -1.0 })
+            .collect();
+        let output = resample_mono(samples, 48_000).unwrap();
+        assert!(output.iter().all(|x| x.abs() <= 1.0));
+        assert!(output.iter().any(|x| x.abs() > 0.99));
     }
     #[cfg(windows)]
     #[test]

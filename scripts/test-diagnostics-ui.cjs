@@ -106,24 +106,24 @@ test('local-AI punctuation requests are shown and copied as counts only', () => 
   const stats = { since: 1765000000, recordings: 2, calls };
   assert.doesNotMatch(render({ revision: 50, latest, last_error: null }), /AIによる句読点の集計/);
   const html = render({ revision: 51, latest: { ...latest, punctuation_calls: calls }, last_error: null, punctuation: stats });
-  assert.match(html, /AIによる句読点の集計（[^）]*、2 回の録音）: 頼んだ 5 \/ 使えた 3 \/ 文字が変わり不採用 1 \/ 間に合わず 1 \/ その他の失敗 0/);
-  assert.match(html, /AIによる句読点の内訳: 頼んだ 5/);
+  assert.match(html, /AIによる句読点の集計（[^）]*、2 回の録音）: 頼んだ部分 5 \/ 使えた 3 \/ 文字が変わり不採用 1 \/ 間に合わず 1 \/ その他の失敗 0/);
+  assert.match(html, /AIによる句読点の内訳: 頼んだ部分 5/);
   const copied = component.diagnosticsText({ revision: 52, latest: { ...latest, punctuation_calls: calls }, last_error: null, punctuation: stats,
     recent_slow: [{ at: 1765000000, earlier_run: true, attempt: 3, model: "standard", stop_to_complete_ms: 4000, punctuation_calls: calls }] });
   assert.match(copied, /AIによる句読点の集計/);
   assert.match(copied, /AIによる句読点の内訳/);
-  assert.match(copied, /AIの句読点: 頼んだ 5/);
+  assert.match(copied, /AIの句読点: 頼んだ部分 5/);
 });
 
 test('the two local-AI punctuation steps show their time and the model loading', () => {
   const one = { asked: 1, used: 1, changed: 0, late: 0, failed: 0 };
   const steps = { fill: { ms: 4100, load_ms: 2300, calls: one, commas: 3, stops: 1 }, judge: { ms: 400, load_ms: 20, calls: one, commas: -2, stops: 2 } };
   const html = render({ revision: 60, latest: { ...latest, punctuation_steps: steps }, last_error: null });
-  assert.match(html, /AIによる句読点の段階: 句読点のない部分を補う 4\.1秒（頼んだ 1 \/ 使えた 1、うちAIの読み込み 2\.3秒 · 「、」\+3 「。」\+1） · 文の終わりの判断 0\.4秒（頼んだ 1 \/ 使えた 1 · 「、」-2 「。」\+2）/);
+  assert.match(html, /AIによる句読点の段階: 句読点のない部分を補う 4\.1秒（頼んだ部分 1 \/ 使えた 1、うちAIの読み込み 2\.3秒 · 「、」\+3 「。」\+1） · 文の終わりの判断 0\.4秒（頼んだ部分 1 \/ 使えた 1 · 「、」-2 「。」\+2）/);
   const copied = component.diagnosticsText({ revision: 61, latest: { ...latest, punctuation_steps: steps }, last_error: null,
     recent_slow: [{ at: 1765000000, earlier_run: true, attempt: 3, model: "standard", stop_to_complete_ms: 5000, local_ai: true, local_model_kind: "qwen25_7b", punctuation_steps: { fill: null, judge: steps.judge } }] });
   assert.match(copied, /AIによる句読点の段階: 句読点のない部分を補う 4\.1秒/);
-  assert.match(copied, /文の終わりの判断 0\.4秒（頼んだ 1 \/ 使えた 1 · 「、」-2 「。」\+2）/);
+  assert.match(copied, /文の終わりの判断 0\.4秒（頼んだ部分 1 \/ 使えた 1 · 「、」-2 「。」\+2）/);
   assert.match(copied, /PC内のAIを使う設定（qwen2\.5:7b）/);
   assert.doesNotMatch(render({ revision: 62, latest, last_error: null }), /AIによる句読点の段階/);
 });
@@ -166,6 +166,39 @@ test('memory is called short by the amount left, not the percentage', () => {
   // Records from before the committed memory left was kept go by the free memory.
   const old = render({ revision: 42, latest: { ...latest, memory_start: { load_percent: 95, available_mb: 900, commit_percent: 97 } }, last_error: null });
   assert.match(old, /仮想メモリ 97%（メモリ不足/);
+});
+
+test('the loudest moment is shown with the latest recording, the last error and the kept records', () => {
+  // 2026-12-18: a recording reached 0 dB and was refused; where and how often is kept.
+  const click = { peak_at_ms: 31250, peak_db: 0, near_full: 1, near_full_bursts: 1, xruns: 1, near_gap: true };
+  const failure = { attempt: 87, stage: 'recognize', code: 'worker_invalid_audio', backend_kind: null, fault_position: null, memory: null, gpu: null, peak: click };
+  const snapshot = { revision: 70, latest: { ...latest, peak: click }, last_error: failure,
+    recent_errors: [{ at: 1764900000, earlier_run: false, report: failure }],
+    recent_slow: [{ at: 1764900100, earlier_run: false, attempt: 88, model: 'standard', stop_to_complete_ms: 2500, memory: null, gpu: null, local_ai: false, peak: { ...click, near_full: 0, near_full_bursts: 0 } }] };
+  const html = render(snapshot);
+  assert.match(html, /いちばん大きい音は録音開始から 31\.25 秒（変換前 0 dB） · 上限近く（-1 dB以上）の音 1 個・1 か所 · 音切れ 1 回（いちばん大きい音のすぐ近く）/);
+  const text = component.diagnosticsText(snapshot);
+  assert.match(text, /試行 87: .*大きい音 31\.25 秒（上限近く 1 個・1 か所、音切れの近く）/);
+  assert.match(text, /  いちばん大きい音は録音開始から 31\.25 秒/);
+  // A slow recording without samples near full scale does not mention it.
+  assert.doesNotMatch(text.split('\n').find((line) => line.includes('試行 88')), /大きい音/);
+});
+
+test('why low memory held the AI punctuation back is shown with the latest recording and the kept records', () => {
+  // Review 2026-12-17, A5-03/C5-08: the amounts behind the decision, numbers only.
+  const hold = { at_end: false, free_mb: 4608, needed_free_mb: 6000, model_mb: 3379, commit_free_mb: 9216, needed_commit_mb: 3072 };
+  const failure = { attempt: 90, stage: 'recognize', code: 'worker_timeout', backend_kind: null, fault_position: null, memory: null, gpu: null, memory_hold: hold };
+  const snapshot = { revision: 71, latest: { ...latest, memory_hold: hold }, last_error: failure,
+    recent_errors: [{ at: 1764900000, earlier_run: false, report: failure }],
+    recent_slow: [{ at: 1764900100, earlier_run: true, attempt: 91, model: 'standard', stop_to_complete_ms: 2500, memory: null, gpu: null, local_ai: false, memory_hold: { ...hold, at_end: true } }] };
+  const html = render(snapshot);
+  assert.match(html, /メモリ不足のため、句読点は規則で打ちました（録音の開始時に判断） · 空き 4\.5 GB（必要 5\.9 GB、うちAIのモデルを読み込む分 3\.3 GB） · 仮想メモリの残り 9\.0 GB（必要 3\.0 GB）/);
+  const text = component.diagnosticsText(snapshot);
+  assert.match(text, /試行 90: .*メモリ不足で規則の句読点（空き 4\.5 \/ 必要 5\.9 GB）/);
+  assert.match(text, /試行 91: .*メモリ不足で規則の句読点/);
+  assert.match(text, /メモリ不足のため、句読点は規則で打ちました（録音の開始時に判断）/);
+  // Records without it say nothing about it.
+  assert.doesNotMatch(component.diagnosticsText({ revision: 72, latest, last_error: null }), /規則の句読点|規則で打ちました/);
 });
 
 test('recent errors, slow recordings and gap counts are listed and copied, numbers only', () => {

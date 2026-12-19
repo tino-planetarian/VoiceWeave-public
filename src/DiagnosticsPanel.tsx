@@ -15,6 +15,8 @@ import type { HistoryProblem } from "./shared/bindings/HistoryProblem";
 import type { Loudness } from "./shared/bindings/Loudness";
 import type { MemoryState } from "./shared/bindings/MemoryState";
 import type { Outcome } from "./shared/bindings/Outcome";
+import type { PeakDetail } from "./shared/bindings/PeakDetail";
+import type { MemoryHold } from "./shared/bindings/MemoryHold";
 import type { PolishResult } from "./shared/bindings/PolishResult";
 import type { PunctuationCalls } from "./shared/bindings/PunctuationCalls";
 import type { PunctuationStep } from "./shared/bindings/PunctuationStep";
@@ -57,7 +59,8 @@ function escapeLine(stats: EscapeStats | undefined) {
 function callsLine(calls: PunctuationCalls) {
   // Not sent for lack of time (0.3.25): only when it happened.
   const skipped = calls.skipped ? ` / 時間が足りず送らず ${calls.skipped}` : "";
-  return `頼んだ ${calls.asked} / 使えた ${calls.used} / 文字が変わり不採用 ${calls.changed} / 間に合わず ${calls.late} / その他の失敗 ${calls.failed}${skipped}`;
+  // Parts and judgings, not requests: the parts go in one request (review 2026-12-17, C5-08).
+  return `頼んだ部分 ${calls.asked} / 使えた ${calls.used} / 文字が変わり不採用 ${calls.changed} / 間に合わず ${calls.late} / その他の失敗 ${calls.failed}${skipped}`;
 }
 const localModelLabels: Record<LocalModelKind, string> = { gemma3_4b: "gemma3:4b", qwen25_7b: "qwen2.5:7b", other: "その他のモデル" };
 // The two steps after a recording, with the model's loading (2026-12-14): which step a
@@ -67,7 +70,7 @@ function stepLine(name: string, step: PunctuationStep) {
   const load = step.load_ms != null && step.load_ms >= 100 ? `、うちAIの読み込み ${sec(step.load_ms)}秒` : "";
   const signed = (n: number) => (n >= 0 ? `+${n}` : `${n}`);
   if (step.calls.asked === 0 && step.calls.skipped) return `${name}（時間が足りず送らず）`;
-  return `${name} ${sec(step.ms)}秒（頼んだ ${step.calls.asked} / 使えた ${step.calls.used}${load} · 「、」${signed(step.commas)} 「。」${signed(step.stops)}）`;
+  return `${name} ${sec(step.ms)}秒（頼んだ部分 ${step.calls.asked} / 使えた ${step.calls.used}${load} · 「、」${signed(step.commas)} 「。」${signed(step.stops)}）`;
 }
 function stepsLine(steps: PunctuationSteps | null | undefined) {
   if (!steps) return null;
@@ -91,7 +94,9 @@ function errorLine(record: { at: number; earlier_run: boolean; report: FailureRe
     report.cloud_fallback ? fallbackText(report.cloud_fallback) : null,
     ...(report.cloud_attempts ?? []).map((trace, index) => `クラウドの通信 ${index + 1}: ${cloudAttemptLine(trace)}`),
   ].filter(Boolean).map((part) => ` · ${part}`).join("");
-  return `${when(record.at)}${runLabel(record.earlier_run)} 試行 ${report.attempt}: ${stageLabels[report.stage] ?? report.stage} / ${report.code}${report.backend_kind ? ` / ${report.backend_kind}` : ""}${position}${memory}${cloud}`;
+  const peak = peakShort(report.peak);
+  const hold = holdShort(report.memory_hold);
+  return `${when(record.at)}${runLabel(record.earlier_run)} 試行 ${report.attempt}: ${stageLabels[report.stage] ?? report.stage} / ${report.code}${report.backend_kind ? ` / ${report.backend_kind}` : ""}${position}${memory}${peak ? ` · ${peak}` : ""}${hold ? ` · ${hold}` : ""}${cloud}`;
 }
 const historyProblemLabels: Record<HistoryProblem, string> = {
   unreadable: "前回までの診断履歴が壊れていて読み込めませんでした。元のファイルは diagnostics-history.broken-（数字）.json として同じフォルダーに残し、今回は空の履歴から始めています",
@@ -107,6 +112,8 @@ function slowLine(record: SlowRecord) {
   if (record.path === "short_fallback") parts.push(`通常処理に切り替え${record.fallback_reason ? `（${reasonLabels[record.fallback_reason]}）` : ""}`);
   if (record.memory) parts.push(`メモリ ${record.memory.load_percent}%（空き ${(record.memory.available_mb / 1024).toFixed(1)} GB、仮想 ${record.memory.commit_percent}%）`);
   if (record.gpu) parts.push(`GPU空き ${((record.gpu.total_mb - record.gpu.used_mb) / 1024).toFixed(1)} GB${record.gpu.ollama ? "（Ollama使用中）" : ""}`);
+  const peak = peakShort(record.peak);
+  if (peak) parts.push(peak);
   if (record.retry_ms != null) parts.push(`再準備 ${seconds(record.retry_ms)}`);
   if (record.punctuation_ms != null) parts.push(`句読点 ${seconds(record.punctuation_ms)}`);
   if (record.punctuation_calls?.asked) parts.push(`AIの句読点: ${callsLine(record.punctuation_calls)}`);
@@ -114,6 +121,8 @@ function slowLine(record: SlowRecord) {
   if (recordSteps) parts.push(recordSteps);
   if (record.polish_ms != null) parts.push(`整形 ${seconds(record.polish_ms)}`);
   if (record.local_ai) parts.push(`PC内のAIを使う設定${record.local_model_kind ? `（${localModelLabels[record.local_model_kind]}）` : ""}`);
+  const hold = holdShort(record.memory_hold);
+  if (hold) parts.push(hold);
   if (record.cloud_fallback) parts.push(fallbackText(record.cloud_fallback));
   const localUsed = localUsedLine(record.local_used);
   if (localUsed) parts.push(localUsed);
@@ -186,6 +195,31 @@ function localUsedLine(used: boolean | null | undefined) {
   // "At once" was not always true: this PC may start a few seconds later (C4-09).
   return used == null ? null : used ? "このPCでも認識し、その結果を使用" : "このPCでも認識（クラウドの結果を使用）";
 }
+// Where the loudest moment was (2026-12-18): one or a few samples near full scale, or
+// one next to a gap, suggest a click from the device; many in bursts, breath or a voice.
+function peakLine(peak: PeakDetail) {
+  const near = peak.near_full === 0 ? "上限近く（-1 dB以上）の音なし"
+    : `上限近く（-1 dB以上）の音 ${peak.near_full} 個・${peak.near_full_bursts} か所`;
+  const gap = peak.xruns === 0 ? "音切れなし"
+    : `音切れ ${peak.xruns} 回${peak.near_gap ? "（いちばん大きい音のすぐ近く）" : ""}`;
+  return `いちばん大きい音は録音開始から ${(peak.peak_at_ms / 1000).toFixed(2)} 秒（変換前 ${peak.peak_db} dB） · ${near} · ${gap}`;
+}
+// Why low memory held the local-AI punctuation back (2026-12-18): the free memory against
+// what it needed (the room, the model still to load, the margin after being short), and
+// the committed memory left (review 2026-12-17, A5-03/C5-08).
+const gb = (mb: number) => (mb / 1024).toFixed(1);
+function holdLine(hold: MemoryHold) {
+  const commit = hold.commit_free_mb == null ? "" : ` · 仮想メモリの残り ${gb(hold.commit_free_mb)} GB（必要 ${gb(hold.needed_commit_mb)} GB）`;
+  const model = hold.model_mb > 0 ? `、うちAIのモデルを読み込む分 ${gb(hold.model_mb)} GB` : "";
+  return `メモリ不足のため、句読点は規則で打ちました（録音の${hold.at_end ? "終了時" : "開始時"}に判断） · 空き ${gb(hold.free_mb)} GB（必要 ${gb(hold.needed_free_mb)} GB${model}）${commit}`;
+}
+const holdShort = (hold: MemoryHold | null | undefined) => hold
+  ? `メモリ不足で規則の句読点（空き ${gb(hold.free_mb)} / 必要 ${gb(hold.needed_free_mb)} GB）`
+  : null;
+// Short form for the kept errors and slow recordings: only when it came near full scale.
+const peakShort = (peak: PeakDetail | null | undefined) => peak && peak.near_full > 0
+  ? `大きい音 ${(peak.peak_at_ms / 1000).toFixed(2)} 秒（上限近く ${peak.near_full} 個・${peak.near_full_bursts} か所${peak.near_gap ? "、音切れの近く" : ""}）`
+  : null;
 function loudnessLine(loudness: Loudness) {
   const verdict = loudness.peak_db <= -50 ? "（ほぼ無音: マイクの選択・音量・ミュートを確認）"
     : loudness.voiced_ms < 300 ? "（声らしい音がほとんどない）" : "";
@@ -291,6 +325,8 @@ export function diagnosticsText(snapshot: DiagnosticsSnapshot | null): string {
     if (failure.fault_position) lines.push(`  発生位置: 録音開始から ${(failure.fault_position.audio_ms / 1000).toFixed(2)} 秒 / 音声受信 ${failure.fault_position.callback} 回目の後 / 欠落通知 ${failure.fault_position.xruns} 回${laterFaults(failure.fault_position.later_faults)}`);
     if (failure.memory) lines.push(`  メモリ: 使用率 ${failure.memory.load_percent}% / 空き ${(failure.memory.available_mb / 1024).toFixed(1)} GB / ${commitLine(failure.memory)}`);
     if (failure.gpu) lines.push(`  GPUメモリ: ${gpuLine(failure.gpu)}`);
+    if (failure.peak) lines.push(`  ${peakLine(failure.peak)}`);
+    if (failure.memory_hold) lines.push(`  ${holdLine(failure.memory_hold)}`);
   }
   if (snapshot.history_problem) lines.push("", historyProblemLabels[snapshot.history_problem]);
   if (snapshot.recent_errors?.length) {
@@ -323,7 +359,9 @@ export function diagnosticsText(snapshot: DiagnosticsSnapshot | null): string {
     lines.push(...memoryLines(latest));
     // The model's name is not copied: it comes from the settings (review 2026-12, N-10).
     if (latest.local_model) lines.push("PC内のAI: 使う設定");
+    if (latest.memory_hold) lines.push(holdLine(latest.memory_hold));
     if (latest.loudness) lines.push(`音の大きさ: ${loudnessLine(latest.loudness)}`);
+    if (latest.peak) lines.push(`  ${peakLine(latest.peak)}`);
     if (latest.stream_parts != null) lines.push(`話しながらの認識: ${latest.stream_parts} 区間を先に処理${latest.stream_rescued ? `（認識し直し ${latest.stream_rescued}）` : ""}`);
     if (latest.stream_failure) lines.push(`話しながらの認識をやめた理由: ${streamFailureLabels[latest.stream_failure] ?? latest.stream_failure}`);
     if (latest.tentative_previews) lines.push(`仮の表示: ${latest.tentative_previews} 回 / 最も遅い回 ${seconds(latest.tentative_max_ms)}`);
@@ -409,6 +447,8 @@ export function DiagnosticsPanel({ snapshot }: { snapshot: DiagnosticsSnapshot |
         そのときのメモリ: 使用率 {failure.memory.load_percent}% · 空き {(failure.memory.available_mb / 1024).toFixed(1)} GB · {commitLine(failure.memory)}
         {memoryTight(failure.memory) && "（メモリ不足の可能性が高い）"}</p>}
       {failure.gpu && <p className="detail">そのときのGPUメモリ: {gpuLine(failure.gpu)}</p>}
+      {failure.peak && <p className="detail">{peakLine(failure.peak)}</p>}
+      {failure.memory_hold && <p className="detail">{holdLine(failure.memory_hold)}</p>}
     </div>}
     {snapshot?.recent_errors?.length ? <div className="diagnostic-summary">
       <p>最近のエラー（新しい順・5件まで）</p>
@@ -426,7 +466,7 @@ export function DiagnosticsPanel({ snapshot }: { snapshot: DiagnosticsSnapshot |
       <Help as="p" className="detail" title={escapeLine(snapshot?.escape)}>入力はそのまま行っています。Escが入力先のアプリで効かないときの手がかりです。</Help>
     </div>}
     {punctuationStatsLine(snapshot?.punctuation) && <div className="diagnostic-summary">
-      <Help as="p" className="detail" title={punctuationStatsLine(snapshot?.punctuation)}>PC内のAIに句読点を頼んだ回数と、その答えを使えたかの数字だけです（文章は残しません）。使えなかった回は規則で補っています。起動し直しても残ります。</Help>
+      <Help as="p" className="detail" title={punctuationStatsLine(snapshot?.punctuation)}>PC内のAIに句読点を頼んだ部分の数（句読点のない部分は1録音でまとめて1回の通信で頼むので、通信の回数ではありません）と、その答えを使えたかの数字だけです（文章は残しません）。使えなかった回は規則で補っています。起動し直しても残ります。</Help>
     </div>}
     <MemoryApps />
     {empty && empty.attempt !== latest?.attempt && <div className="diagnostic-error" role="status">
@@ -446,7 +486,9 @@ export function DiagnosticsPanel({ snapshot }: { snapshot: DiagnosticsSnapshot |
       {latest.gpu && <p className="detail">録音中のGPUメモリ: {gpuLine(latest.gpu)}</p>}
       {memoryLines(latest).map((line) => <p className="detail" key={line.slice(0, 8)}>{line}</p>)}
       {latest.local_model && <p className="detail">PC内のAI（Ollama）: {latest.local_model} を使う設定（GPUのメモリを認識と分け合います）</p>}
+      {latest.memory_hold && <p className="detail">{holdLine(latest.memory_hold)}</p>}
       {latest.loudness && <p className="detail">音の大きさ: {loudnessLine(latest.loudness)}</p>}
+      {latest.peak && <p className="detail">{peakLine(latest.peak)}</p>}
       {latest.tentative_previews ? <p className="detail">録音中の仮の表示: {latest.tentative_previews} 回 · 最も遅かった回 {seconds(latest.tentative_max_ms)}</p> : null}
       {latest.fillers_removed != null && <p className="detail">言いよどみの除去: {latest.fillers_removed} 件</p>}
       {latest.restatements_fixed != null && <p className="detail">言い直しの整理: {latest.restatements_fixed} 件 · 数字の整え: {latest.numbers_tidied ?? 0} 件</p>}

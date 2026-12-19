@@ -132,9 +132,13 @@ pub fn apply_aliases(text: &str, entries: &[DictionaryEntry]) -> (String, usize)
 
 /// The user's terms written with a space (山田 太郎) as they were entered: the rule
 /// punctuation reads a space between Japanese letters as a pause and writes 、 or 。 there
-/// (review 2026-12-14, A4-02). Run after the punctuation; nothing else changes.
-pub fn keep_term_spaces(text: &str, entries: &[DictionaryEntry]) -> String {
+/// (review 2026-12-14, A4-02). Run after the punctuation on `text`; `spoken` is the text
+/// before it. Only as many places as `spoken` had the term with its space are restored,
+/// so a 。 that was there already (a sentence ending in 山田, the next one starting with
+/// 太郎) stays (review 2026-12-17, C5-06). Nothing else changes.
+pub fn keep_term_spaces(text: &str, spoken: &str, entries: &[DictionaryEntry]) -> String {
     let mut text = text.to_owned();
+    let spoken: Vec<char> = spoken.chars().collect();
     for entry in entries.iter().filter(|entry| entry.enabled) {
         let pieces: Vec<Vec<char>> = entry
             .term
@@ -145,13 +149,20 @@ pub fn keep_term_spaces(text: &str, entries: &[DictionaryEntry]) -> String {
         if pieces.len() < 2 || !entry.term.contains(char::is_whitespace) {
             continue;
         }
+        let mut allowed = (0..spoken.len())
+            .filter(|&start| spaced_term_at(&spoken, start, &pieces, false).is_some())
+            .count();
+        if allowed == 0 {
+            continue;
+        }
         let chars: Vec<char> = text.chars().collect();
         let mut out = String::with_capacity(text.len());
         let mut index = 0;
         while index < chars.len() {
-            match spaced_term_at(&chars, index, &pieces) {
+            match spaced_term_at(&chars, index, &pieces, true).filter(|_| allowed > 0) {
                 Some(end) => {
                     out.push_str(&entry.term);
+                    allowed -= 1;
                     index = end;
                 }
                 None => {
@@ -165,9 +176,14 @@ pub fn keep_term_spaces(text: &str, entries: &[DictionaryEntry]) -> String {
     text
 }
 
-/// Where a term's pieces, separated by spaces or by one 、/。 in their place, end in
-/// `chars` when they start at `start`.
-fn spaced_term_at(chars: &[char], start: usize, pieces: &[Vec<char>]) -> Option<usize> {
+/// Where a term's pieces, separated by spaces (or by one 、/。 in their place when
+/// `marks`), end in `chars` when they start at `start`.
+fn spaced_term_at(
+    chars: &[char],
+    start: usize,
+    pieces: &[Vec<char>],
+    marks: bool,
+) -> Option<usize> {
     let mut at = start;
     for (number, piece) in pieces.iter().enumerate() {
         if number > 0 {
@@ -178,7 +194,7 @@ fn spaced_term_at(chars: &[char], start: usize, pieces: &[Vec<char>]) -> Option<
             {
                 at += 1;
             }
-            if matches!(chars.get(at), Some('、' | '。')) {
+            if marks && matches!(chars.get(at), Some('、' | '。')) {
                 at += 1;
                 while chars
                     .get(at)
@@ -207,16 +223,41 @@ mod tests {
     fn a_spaced_term_keeps_its_space_after_the_punctuation() {
         let entries = vec![entry("山田 太郎", &["やまだたろう"], true)];
         let (text, _) = apply_aliases("今日はやまだたろうさんと会いました", &entries);
+        let spoken = text.clone();
         let text = crate::postprocess::punctuate(&text).text;
         // Review 2026-12-14, A4-02.
         assert_eq!(
-            keep_term_spaces(&text, &entries),
+            keep_term_spaces(&text, &spoken, &entries),
             "今日は山田 太郎さんと会いました"
         );
-        assert_eq!(keep_term_spaces("山田。太郎", &entries), "山田 太郎");
+        assert_eq!(
+            keep_term_spaces("山田。太郎", "山田 太郎", &entries),
+            "山田 太郎"
+        );
         // Only the term: other pauses keep their marks.
-        assert_eq!(keep_term_spaces("山田、次郎", &entries), "山田、次郎");
-        assert_eq!(keep_term_spaces("山田太郎", &entries), "山田太郎");
+        assert_eq!(
+            keep_term_spaces("山田、次郎", "山田 次郎", &entries),
+            "山田、次郎"
+        );
+        assert_eq!(
+            keep_term_spaces("山田太郎", "山田太郎", &entries),
+            "山田太郎"
+        );
+        // A 。 that was spoken (recognized) already stays: the term was not said there
+        // (review 2026-12-17, C5-06).
+        assert_eq!(
+            keep_term_spaces(
+                "会ったのは山田。太郎は来ない",
+                "会ったのは山田。太郎は来ない",
+                &entries
+            ),
+            "会ったのは山田。太郎は来ない"
+        );
+        // As many places as were spoken with the space.
+        assert_eq!(
+            keep_term_spaces("山田。太郎と山田、太郎", "山田 太郎と山田。太郎", &entries),
+            "山田 太郎と山田、太郎"
+        );
     }
 
     #[test]

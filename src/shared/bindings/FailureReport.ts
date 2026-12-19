@@ -6,7 +6,9 @@ import type { FailureCode } from "./FailureCode";
 import type { FailureStage } from "./FailureStage";
 import type { FaultPosition } from "./FaultPosition";
 import type { GpuMemory } from "./GpuMemory";
+import type { MemoryHold } from "./MemoryHold";
 import type { MemoryState } from "./MemoryState";
+import type { PeakDetail } from "./PeakDetail";
 
 export type FailureReport = { attempt: number, stage: FailureStage, code: FailureCode, backend_kind: BackendKind | null, 
 /**
@@ -26,4 +28,12 @@ gpu: GpuMemory | null,
  * Cloud mode: why the cloud failed and each request's steps, when this PC failed too
  * (from 0.3.20). Times and numbers only.
  */
-cloud_fallback: CloudError | null, cloud_attempts: Array<CloudTrace> | null, };
+cloud_fallback: CloudError | null, cloud_attempts: Array<CloudTrace> | null, 
+/**
+ * The recording's loudest moment (from 0.3.27): see `PeakDetail`.
+ */
+peak: PeakDetail | null, 
+/**
+ * The local-AI punctuation was held back for low memory (from 0.3.27).
+ */
+memory_hold: MemoryHold | null, };

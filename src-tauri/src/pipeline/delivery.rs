@@ -270,6 +270,10 @@ pub(super) fn record_failure(
         cloud_attempts: metrics
             .as_ref()
             .and_then(|metrics| metrics.report.cloud_attempts.clone()),
+        peak: metrics.as_ref().and_then(|metrics| metrics.report.peak),
+        memory_hold: metrics
+            .as_ref()
+            .and_then(|metrics| metrics.report.memory_hold),
     });
     app.emit_to("main", "diagnostics", state);
 }

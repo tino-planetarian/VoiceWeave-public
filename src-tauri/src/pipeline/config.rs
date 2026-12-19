@@ -144,20 +144,31 @@ pub(super) fn punctuation_settings(app: &App) -> Option<crate::settings::Punctua
 pub(super) static MEMORY_GATE: Mutex<crate::memory_gate::Gate> =
     Mutex::new(crate::memory_gate::Gate::new());
 
-/// Model sizes already asked of Ollama (they change only when a model is downloaded again).
+/// What each model takes of the PC's memory (RAM) when loaded, in MB: its size on disk
+/// until it has been seen loaded, then the part Ollama keeps outside the GPU's memory
+/// (on a PC with a GPU most of it sits there; review 2026-12-17, A5-03). Updated each
+/// time it is seen loaded.
 static MODEL_SIZES: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
 /// How long the memory check waits for Ollama: it runs as a recording starts and ends.
 const OLLAMA_ASK_TIMEOUT: Duration = Duration::from_millis(400);
 
-/// Memory the punctuation model still needs, in MB: 0 when it is loaded already, its size
-/// otherwise, and 0 when Ollama does not answer (the model cannot be used then anyway).
+/// Memory the punctuation model still needs, in MB: 0 when it is loaded already, what it
+/// takes of the PC's memory otherwise, and 0 when Ollama does not answer (the model
+/// cannot be used then anyway).
 fn model_still_needs_mb(endpoint: &str, model: &str) -> u64 {
-    if crate::polish::is_loaded(endpoint, model, OLLAMA_ASK_TIMEOUT) != Some(false) {
-        return 0;
-    }
+    let loaded = crate::polish::loaded_ram_mb(endpoint, model, OLLAMA_ASK_TIMEOUT);
     let mut sizes = MODEL_SIZES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match loaded {
+        None => return 0,
+        Some(Some(ram)) => {
+            sizes.retain(|(name, _)| name != model);
+            sizes.push((model.to_owned(), ram));
+            return 0;
+        }
+        Some(None) => {}
+    }
     if let Some((_, size)) = sizes.iter().find(|(name, _)| name == model) {
         return *size;
     }
@@ -175,21 +186,49 @@ pub(super) fn punctuation_settings_gated(
     app: &App,
     recording: bool,
 ) -> Option<crate::settings::PunctuationSettings> {
+    punctuation_decision(app, recording).0
+}
+
+/// As `punctuation_settings_gated`, with the amounts behind it when low memory held the
+/// AI back, for the diagnostics (review 2026-12-17, A5-03/C5-08).
+pub(super) fn punctuation_decision(
+    app: &App,
+    recording: bool,
+) -> (
+    Option<crate::settings::PunctuationSettings>,
+    Option<crate::diagnostics::MemoryHold>,
+) {
     use crate::memory_gate::Event;
-    let punctuation = app
+    let Some(punctuation) = app
         .settings()
         .load()
         .ok()
         .map(|loaded| loaded.into_settings().punctuation)
-        .filter(|punctuation| punctuation.mode == "local_ai")?;
+        .filter(|punctuation| punctuation.mode == "local_ai")
+    else {
+        return (None, None);
+    };
     if !punctuation.auto_rules_when_low_memory {
-        return Some(punctuation);
+        return (Some(punctuation), None);
     }
     let model_mb = model_still_needs_mb(&polish_endpoint(app), &punctuation.model);
-    let (short, event) = MEMORY_GATE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .observe(crate::diagnostics::MemoryState::now(), model_mb, recording);
+    let memory = crate::diagnostics::MemoryState::now();
+    let (short, event, (needed_free_mb, needed_commit_mb)) = {
+        let mut gate = MEMORY_GATE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let needed = gate.needed_mb(model_mb);
+        let (short, event) = gate.observe(memory, model_mb, recording);
+        (short, event, needed)
+    };
+    let hold = short.then(|| crate::diagnostics::MemoryHold {
+        at_end: recording,
+        free_mb: memory.map_or(0, |memory| memory.available_mb),
+        needed_free_mb,
+        model_mb,
+        commit_free_mb: memory.and_then(|memory| memory.commit_free_mb),
+        needed_commit_mb,
+    });
     if event != Event::Nothing {
         // Take the model off now: it is the largest user of memory.
         let (endpoint, model) = (polish_endpoint(app), punctuation.model.clone());
@@ -211,7 +250,7 @@ pub(super) fn punctuation_settings_gated(
             app.ask_about_memory();
         }
     }
-    (!short).then_some(punctuation)
+    ((!short).then_some(punctuation), hold)
 }
 
 /// The Ollama address shared by polishing and punctuation.

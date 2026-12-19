@@ -5,7 +5,9 @@ import type { DiagnosticModel } from "./DiagnosticModel";
 import type { FallbackReason } from "./FallbackReason";
 import type { GpuMemory } from "./GpuMemory";
 import type { LocalModelKind } from "./LocalModelKind";
+import type { MemoryHold } from "./MemoryHold";
 import type { MemoryState } from "./MemoryState";
+import type { PeakDetail } from "./PeakDetail";
 import type { PunctuationCalls } from "./PunctuationCalls";
 import type { PunctuationSteps } from "./PunctuationSteps";
 import type { RecognitionPath } from "./RecognitionPath";
@@ -41,4 +43,12 @@ punctuation_steps: PunctuationSteps | null,
  * request's steps (times and numbers only), so a slow cloud recording keeps where it
  * stopped after later recordings (from 0.3.20).
  */
-cloud_fallback: CloudError | null, local_used: boolean | null, cloud_attempts: Array<CloudTrace> | null, };
+cloud_fallback: CloudError | null, local_used: boolean | null, cloud_attempts: Array<CloudTrace> | null, 
+/**
+ * The recording's loudest moment (from 0.3.27): see `PeakDetail`.
+ */
+peak: PeakDetail | null, 
+/**
+ * The local-AI punctuation was held back for low memory (from 0.3.27).
+ */
+memory_hold: MemoryHold | null, };

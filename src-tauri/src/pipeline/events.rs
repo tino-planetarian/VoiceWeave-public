@@ -157,6 +157,7 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                     metrics.report.timings.audio_duration_ms =
                         Some(audio.samples.len() as u64 / 16);
                     metrics.report.loudness = Some(diagnostics::loudness(&audio.samples));
+                    metrics.report.peak = audio.peak;
                 }
             }
             if matches!(&coordinator.session, SessionState::CancellingCapture(session) if session.id == id)
@@ -486,12 +487,24 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
             // VOICEWEAVE_PUNCTUATION=off (for before/after comparisons) turns off the local
             // AI's punctuation too, not only the rules after it (review 2026-12-14, C4-12).
             // The tidying of marks and the closing 。 stay.
-            let ai_punctuation = punctuation_settings_gated(app, true).filter(|_| {
-                ai_punctuation_planned
-                    && polish.is_none()
-                    && !english
-                    && std::env::var("VOICEWEAVE_PUNCTUATION").as_deref() != Ok("off")
-            });
+            // Ollama and the memory are asked only by a recording that could use the AI
+            // (one held back by low memory still counts toward the question to the user),
+            // not by English or polishing ones (review 2026-12-17, C5-02).
+            let (ai_punctuation, hold) = if polish.is_none()
+                && !english
+                && std::env::var("VOICEWEAVE_PUNCTUATION").as_deref() != Ok("off")
+            {
+                punctuation_decision(app, true)
+            } else {
+                (None, None)
+            };
+            // The reason as the recording started is kept; else the one as it ended.
+            if let Some(metrics) = metrics.as_mut() {
+                if metrics.report.memory_hold.is_none() {
+                    metrics.report.memory_hold = hold;
+                }
+            }
+            let ai_punctuation = ai_punctuation.filter(|_| ai_punctuation_planned);
             let transcription = match (transcription, streamed.as_ref()) {
                 (Transcription::Completed(Ok(mut result)), Some(stream)) => {
                     result.text = format!("{}{}", stream.text(), result.text);
@@ -617,6 +630,8 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                     // the model on stretches still unmarked, then the model's judging of the
                     // commas after plain endings (polish::punctuate_with_model). Only marks
                     // ever change.
+                    // Before any punctuation: where the user's spaced terms were said.
+                    let spoken = with_terms.clone();
                     let with_terms = match ai_punctuation {
                         Some(punctuation) => {
                             punctuate_locally(
@@ -647,6 +662,7 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                             &crate::postprocess::close_final(&crate::postprocess::tidy_marks(
                                 &final_text,
                             )),
+                            &spoken,
                             &dictionary,
                         )
                     };
@@ -664,6 +680,17 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                     // Polishing mode: replace the transcript with a local draft. Any failure
                     // keeps the transcript; a cancel keeps it as the last result only.
                     let mut polish_cancelled = false;
+                    // A draft used: (draft, transcript, compose reference, writer, composing,
+                    // the terms told to the AI).
+                    #[allow(clippy::type_complexity)]
+                    let mut draft_kept: Option<(
+                        String,
+                        String,
+                        String,
+                        String,
+                        bool,
+                        Vec<String>,
+                    )> = None;
                     let polishing = polish.is_some() && !final_text.trim().is_empty();
                     // What a cancel during polishing keeps as the last result: the
                     // transcript, never a draft (review 2026-12-14, C4-05).
@@ -680,10 +707,10 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                                 terms: crate::dictionary::terms(&dictionary),
                                 notes: crate::dictionary::notes(&dictionary),
                                 screen: screen.terms.clone(),
-                                screen_text: super::compose::screen_excerpt_for(
-                                    &polish.provider,
-                                    &screen.excerpt,
-                                ),
+                                // Every provider gets the same excerpt: what the user turned on
+                                // is the screen as a reference, whoever wrote what it shows
+                                // (decision 2026-12-19, see docs/PHASE1_DESIGN.md).
+                                screen_text: screen.excerpt.clone(),
                                 glossary: glossary_terms(app),
                                 compose: compose.is_some(),
                                 reference: compose
@@ -778,8 +805,12 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                             let used_backup = backup_service.is_some();
                             // The polish model pushed the punctuation model off the GPU
                             // (6 GB holds one); load it back now, not at the next recording.
-                            if let Some(punctuation) =
-                                punctuation_settings(app).filter(|_| local_polish)
+                            if let Some(punctuation) = local_polish
+                                .then(|| punctuation_settings(app))
+                                .flatten()
+                                .filter(|_| {
+                                    std::env::var("VOICEWEAVE_PUNCTUATION").as_deref() != Ok("off")
+                                })
                             {
                                 let endpoint = polish_endpoint(app);
                                 std::thread::spawn(move || {
@@ -799,27 +830,19 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                             }
                             match drafted {
                                 Ok(text) => {
-                                    let writer = backup_service.as_deref().unwrap_or(&provider);
-                                    if writer == "local" {
-                                        super::compose::remember_local_draft(&text);
-                                    }
-                                    // Kept for a spoken revision ("shorter") within minutes.
-                                    if composing {
+                                    // Kept for a spoken revision or learned from only once
+                                    // the draft is surely used, after the last cancel check
+                                    // below (review 2026-12-17, C5-10).
+                                    draft_kept = Some((
+                                        text.clone(),
+                                        final_text.clone(),
+                                        compose_reference.clone(),
                                         // Under the service that wrote it: a text the
                                         // backup wrote is offered only to the backup.
-                                        let writer = backup_service.as_deref().unwrap_or(&provider);
-                                        remember_compose(&text, &compose_reference, writer);
-                                    }
-                                    // A composed text is new writing, not a corrected transcript.
-                                    if !composing {
-                                        suggest_entries(
-                                            app,
-                                            &final_text,
-                                            &text,
-                                            &vocabulary,
-                                            &dictionary,
-                                        );
-                                    }
+                                        backup_service.clone().unwrap_or_else(|| provider.clone()),
+                                        composing,
+                                        vocabulary.clone(),
+                                    ));
                                     if used_backup {
                                         notice(
                                             app,
@@ -837,9 +860,24 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                                     // Counted and finished like any recording:
                                     // tidied, closed, paragraphs (review 2026-12-14,
                                     // A4-05/C4-07).
-                                    match punctuation_settings(app)
-                                        .filter(|_| !polish_cancelled && !english)
-                                    {
+                                    // Only with the model loaded already: after a
+                                    // failed polish the user has waited, and a cold model
+                                    // adds up to 2.5 s more; the rules punctuate then.
+                                    // Off for before/after comparisons (review
+                                    // 2026-12-17, A5-06/C5-09).
+                                    match (!polish_cancelled
+                                        && !english
+                                        && std::env::var("VOICEWEAVE_PUNCTUATION").as_deref()
+                                            != Ok("off"))
+                                    .then(|| punctuation_settings(app))
+                                    .flatten()
+                                    .filter(|punctuation| {
+                                        crate::polish::is_loaded(
+                                            &polish_endpoint(app),
+                                            &punctuation.model,
+                                            Duration::from_millis(400),
+                                        ) == Some(true)
+                                    }) {
                                         Some(punctuation) => {
                                             // The punctuation counts are this model's, not
                                             // the polish model's (C4-07).
@@ -847,6 +885,7 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                                                 metrics.report.local_model =
                                                     Some(punctuation.model.clone());
                                             }
+                                            let spoken = final_text.clone();
                                             let text = punctuate_locally(
                                                 app,
                                                 punctuation,
@@ -862,6 +901,7 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                                                         &crate::postprocess::punctuate(&text).text,
                                                     ),
                                                 ),
+                                                &spoken,
                                                 &dictionary,
                                             );
                                             if paragraphs_enabled(app) {
@@ -875,6 +915,19 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                                                 text
                                             }
                                         }
+                                        // The rules' text, split into paragraphs as
+                                        // any recording (review 2026-12-17, A4-05).
+                                        None if !polish_cancelled
+                                            && !english
+                                            && paragraphs_enabled(app) =>
+                                        {
+                                            let (split, breaks) =
+                                                crate::postprocess::paragraphs(&final_text);
+                                            if let Some(metrics) = metrics.as_mut() {
+                                                metrics.report.paragraph_breaks = Some(breaks);
+                                            }
+                                            split
+                                        }
                                         None => final_text,
                                     }
                                 }
@@ -886,15 +939,30 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                     // text never becomes the last result, as for a cancel during the
                     // recognition. During polishing, the transcript stays the last result
                     // as for any cancel there (review 2026-12-10, A3-04).
-                    let final_text = if polishing
-                        && (polish_cancelled
-                            || cancellation.load(Ordering::Acquire) != expected_generation)
-                    {
+                    // Read once: the text kept and the cancel follow the same answer, so a
+                    // cancel arriving in between never leaves a draft as the last result
+                    // (review 2026-12-17, C5-10).
+                    let cancelled_now = cancellation.load(Ordering::Acquire) != expected_generation;
+                    let final_text = if polishing && (polish_cancelled || cancelled_now) {
                         transcript
                     } else {
                         final_text
                     };
-                    if cancellation.load(Ordering::Acquire) != expected_generation {
+                    if polishing && (polish_cancelled || cancelled_now) {
+                        draft_kept = None;
+                    }
+                    if let Some((draft, transcript, reference, writer, composing, vocabulary)) =
+                        draft_kept
+                    {
+                        if composing {
+                            // Kept for a spoken revision ("shorter") within minutes.
+                            remember_compose(&draft, &reference, &writer);
+                        } else {
+                            // A composed text is new writing, not a corrected transcript.
+                            suggest_entries(app, &transcript, &draft, &vocabulary, &dictionary);
+                        }
+                    }
+                    if cancelled_now {
                         if polishing {
                             polish_cancelled = true;
                         } else {

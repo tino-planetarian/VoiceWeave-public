@@ -7,8 +7,10 @@ import type { DiagnosticModel } from "./DiagnosticModel";
 import type { FallbackReason } from "./FallbackReason";
 import type { GpuMemory } from "./GpuMemory";
 import type { Loudness } from "./Loudness";
+import type { MemoryHold } from "./MemoryHold";
 import type { MemoryState } from "./MemoryState";
 import type { Outcome } from "./Outcome";
+import type { PeakDetail } from "./PeakDetail";
 import type { PolishResult } from "./PolishResult";
 import type { PunctuationCalls } from "./PunctuationCalls";
 import type { PunctuationSteps } from "./PunctuationSteps";
@@ -125,6 +127,14 @@ tentative_max_ms: number | null,
  * How loud the recording was (numbers only, never the sound): see `Loudness`.
  */
 loudness: Loudness | null, 
+/**
+ * Where the loudest moment was and how often it came near full scale: see `PeakDetail`.
+ */
+peak: PeakDetail | null, 
+/**
+ * The local-AI punctuation was held back for low memory: see `MemoryHold`.
+ */
+memory_hold: MemoryHold | null, 
 /**
  * Cloud recognition failed (why) and this PC recognized the recording instead.
  */

@@ -65,6 +65,13 @@ pub enum Event {
 }
 
 impl Gate {
+    /// Free and committed memory needed now, in MB, for a model still needing `model_mb`
+    /// (with the margin while short), for the record of a decision.
+    pub fn needed_mb(&self, model_mb: u64) -> (u64, u64) {
+        let extra = if self.tight { CLEAR_EXTRA_MB } else { 0 };
+        (FREE_ROOM_MB + model_mb + extra, COMMIT_ROOM_MB + extra)
+    }
+
     /// `memory`: the PC's memory now (None when unknown, which counts as enough).
     /// `model_mb`: memory the model still needs: its size when it is not loaded, 0 when it
     /// is loaded already or its size is unknown.

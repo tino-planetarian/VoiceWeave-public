@@ -865,7 +865,17 @@ async fn serve(
     // This PC's recognizer has run on the GPU: in the cloud mode it stands by again
     // whenever it was stopped (restore_standby).
     let mut gpu_standby = false;
+    // The cancel count when the app last became idle: an Esc that a recording already
+    // acted on is in it, so its late command stays silent, while a later cancel from the
+    // tray (after a lock while idle, too) is answered (review 2026-12-17, A5-07).
+    let mut settled_generation = active_generation;
+    let mut was_idle = true;
     loop {
+        let idle_now = matches!(coordinator.session, SessionState::Idle);
+        if idle_now && !was_idle {
+            settled_generation = cancellation.load(Ordering::Acquire);
+        }
+        was_idle = idle_now;
         tokio::select! {
             biased;
             command = next_command(&mut held, &mut hotkeys) => {
@@ -952,18 +962,12 @@ async fn serve(
                                 // Compose off: an ordinary polish recording would surprise.
                                 polish_session = None;
                             }
-                            // Load the model this recording will use while the user speaks.
-                            // Only one fits next to the recognizer, so never both.
-                            // An English recording uses no Japanese punctuation (review
-                            // 2026-12-14, A4-05).
-                            let ai_punctuation = punctuation_settings(&app).filter(|_| polish_session.is_none() && !english_session);
-                            ai_punctuation_session = ai_punctuation.is_some();
-                            if let Some(punctuation) = ai_punctuation {
-                                let endpoint = polish_endpoint(&app);
-                                warming = Some((std::thread::spawn(move || {
-                                    let _ = crate::polish::warm_up(&endpoint, &punctuation.model);
-                                }), Instant::now()));
-                            }
+                            // Whether this recording uses the local-AI punctuation is
+                            // decided once the microphone runs (below): it asks Ollama.
+                            ai_punctuation_session = false;
+                            // A load started for an earlier recording does not hold up
+                            // this one (review 2026-12-17, C5-09).
+                            warming = None;
                             if let Some(polish) = polish_session.clone().filter(|polish| polish.provider == "local") {
                                 // Load the model while the user speaks; errors surface later.
                                 warming = Some((std::thread::spawn(move || {
@@ -985,8 +989,8 @@ async fn serve(
                                 metrics.report.local_model = match polish_session.as_ref() {
                                     Some(polish) if polish.provider == "local" => Some(polish.model.clone()),
                                     Some(_) => None,
-                                    None if english_session => None,
-                                    None => punctuation_settings(&app).map(|punctuation| punctuation.model),
+                                    // Set once the microphone runs (below).
+                                    None => None,
                                 };
                                 // Read once the recording runs, not while the microphone starts.
                                 metrics.gpu_job = Some(std::thread::spawn(|| {
@@ -1022,6 +1026,34 @@ async fn serve(
                                 return;
                             } else {
                                 active_generation = generation;
+                                // Asked of Ollama only now, with the microphone already
+                                // recording: a stopped or slow Ollama no longer delays it,
+                                // and recordings that use no AI punctuation (English,
+                                // polishing) do not ask at all (review 2026-12-17,
+                                // A5-01/C5-02). Load the model while the user speaks; only
+                                // one fits next to the recognizer, so never both. Off for
+                                // before/after comparisons (C5-09).
+                                let (ai_punctuation, hold) = if polish_session.is_none()
+                                    && !english_session
+                                    && std::env::var("VOICEWEAVE_PUNCTUATION").as_deref() != Ok("off")
+                                {
+                                    punctuation_decision(&app, false)
+                                } else {
+                                    (None, None)
+                                };
+                                ai_punctuation_session = ai_punctuation.is_some();
+                                if let Some(metrics) = metrics.as_mut() {
+                                    metrics.report.memory_hold = hold;
+                                }
+                                if let Some(punctuation) = ai_punctuation {
+                                    if let Some(metrics) = metrics.as_mut() {
+                                        metrics.report.local_model = Some(punctuation.model.clone());
+                                    }
+                                    let endpoint = polish_endpoint(&app);
+                                    warming = Some((std::thread::spawn(move || {
+                                        let _ = crate::polish::warm_up(&endpoint, &punctuation.model);
+                                    }), Instant::now()));
+                                }
                             }
                         }
                         Action::StopCapture(id) => {
@@ -1091,7 +1123,7 @@ async fn serve(
                             // the cancel count while waiting for the local AI or the
                             // recognizer) comes in afterwards: "取り消しました" stays the
                             // last word (review 2026-12-14, A4-04).
-                            _ if cancellation.load(Ordering::Acquire) != active_generation => {}
+                            _ if cancellation.load(Ordering::Acquire) == settled_generation => {}
                             _ => notice(&app, "取り消す録音はありません"),
                         }
                     }

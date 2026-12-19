@@ -26,9 +26,11 @@ type Props = {
   outcome: CudaOutcome;
   onInstall: () => void;
   onCancel: () => void;
+  /** No NVIDIA GPU was found (nvidia-smi): the parts would not help (review 2026-12-17, A5-05). */
+  noNvidiaGpu?: boolean;
 };
 
-export function GpuPanel({ status, device, engineReady = false, cpuEngine = false, progress, outcome, onInstall, onCancel }: Props) {
+export function GpuPanel({ status, device, engineReady = false, cpuEngine = false, progress, outcome, onInstall, onCancel, noNvidiaGpu = false }: Props) {
   let body;
   if (!status) {
     body = <p role="status">確認中…</p>;
@@ -50,6 +52,13 @@ export function GpuPanel({ status, device, engineReady = false, cpuEngine = fals
       <p role="status">
         いま選んでいる認識（Parakeet）は、CPUで動く作りです。GPUは使いません（遅いわけではありません）。
         標準（turbo）・高精度（large-v3）を選ぶと、GPUで認識します。
+      </p>
+    );
+  } else if (noNvidiaGpu) {
+    body = (
+      <p role="status">
+        このPCにはNVIDIAのGPUが見つからないため、GPU高速化は使えません（導入しても速くなりません）。
+        GPUのないPCでは、CPU向けの「Parakeet 日本語」か「クラウドで認識（Groq）」が速く動きます。
       </p>
     );
   } else if (status.installed && engineReady) {

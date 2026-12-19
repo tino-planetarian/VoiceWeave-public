@@ -432,7 +432,12 @@ pub(super) fn salvage_text(
 ) -> String {
     let (text, _) = crate::dictionary::apply_aliases(&stream.text(), dictionary);
     let (text, _) = crate::glossary::align(&text, &glossary_terms(app));
-    crate::postprocess::tidy_marks(&crate::postprocess::punctuate(&text).text)
+    // A term with a space keeps it, as in a finished recording (review 2026-12-17, A5-06).
+    crate::dictionary::keep_term_spaces(
+        &crate::postprocess::tidy_marks(&crate::postprocess::punctuate(&text).text),
+        &text,
+        dictionary,
+    )
 }
 
 pub(super) async fn prepare_saved_model(

@@ -137,6 +137,12 @@ pub struct FailureReport {
     pub cloud_fallback: Option<crate::cloud::CloudError>,
     #[serde(default)]
     pub cloud_attempts: Option<Vec<crate::cloud::CloudTrace>>,
+    /// The recording's loudest moment (from 0.3.27): see `PeakDetail`.
+    #[serde(default)]
+    pub peak: Option<PeakDetail>,
+    /// The local-AI punctuation was held back for low memory (from 0.3.27).
+    #[serde(default)]
+    pub memory_hold: Option<MemoryHold>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -340,6 +346,10 @@ pub struct AttemptReport {
     pub tentative_max_ms: Option<u64>,
     /// How loud the recording was (numbers only, never the sound): see `Loudness`.
     pub loudness: Option<Loudness>,
+    /// Where the loudest moment was and how often it came near full scale: see `PeakDetail`.
+    pub peak: Option<PeakDetail>,
+    /// The local-AI punctuation was held back for low memory: see `MemoryHold`.
+    pub memory_hold: Option<MemoryHold>,
     /// Cloud recognition failed (why) and this PC recognized the recording instead.
     pub cloud_fallback: Option<crate::cloud::CloudError>,
     /// The Groq model that recognized the recording (cloud mode).
@@ -402,6 +412,94 @@ pub fn loudness(samples: &[f32]) -> Loudness {
         },
         voiced_ms: voiced_steps as u64 * 20,
         audio_ms: samples.len() as u64 / 16,
+    }
+}
+
+/// The local-AI punctuation was held back for low memory, with the amounts the decision
+/// used (numbers only; from 0.3.27), so the reason can be read later: the free memory
+/// against the room, the model's part still to load and the margin after being short, or
+/// the committed memory left (review 2026-12-17, A5-03/C5-08).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct MemoryHold {
+    /// Decided as the recording ended (false: as it started).
+    pub at_end: bool,
+    /// Free physical memory then, in MB.
+    pub free_mb: u64,
+    /// Free memory it needed, in MB.
+    pub needed_free_mb: u64,
+    /// The model's part counted in that, in MB (0: loaded already, or not known).
+    pub model_mb: u64,
+    /// Committed memory left then, in MB (None: not known).
+    pub commit_free_mb: Option<u64>,
+    /// Committed memory left it needed, in MB.
+    pub needed_commit_mb: u64,
+}
+
+/// Where the loudest moment of a recording was and how often the microphone's own
+/// samples (before resampling) came near full scale, to tell a click from the device
+/// (one or a few samples, perhaps at a gap) from breath or a voice (many, in bursts).
+/// Numbers only, never the sound (added 2026-12-18 after a recording at 0 dB failed).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct PeakDetail {
+    /// Milliseconds from the start of the recording to the loudest sample.
+    pub peak_at_ms: u64,
+    /// The loudest sample before resampling, in dB below full scale.
+    pub peak_db: i32,
+    /// Samples at -1 dB or louder.
+    pub near_full: u32,
+    /// Separate moments those samples fall in (apart by 50 ms or more).
+    pub near_full_bursts: u32,
+    /// Gaps (Xruns) the microphone reported during the recording.
+    pub xruns: u32,
+    /// The loudest sample was within 0.2 s of a gap.
+    pub near_gap: bool,
+}
+
+/// Peak details of mono samples at the device's rate. `startup_frames`: the start-up
+/// window whose gaps are tolerated; `fault_frame`: where the first fatal gap was.
+pub fn peak_detail(
+    samples: &[f32],
+    rate: u32,
+    startup_gaps: usize,
+    startup_frames: usize,
+    fault_frame: Option<usize>,
+    xruns: usize,
+) -> PeakDetail {
+    const NEAR_FULL: f32 = 0.891; // -1 dB
+    let rate = rate.max(1) as usize;
+    let apart = rate / 20;
+    let near_window = rate / 5;
+    let (mut peak, mut peak_at) = (0_f32, 0_usize);
+    let (mut near_full, mut bursts, mut last_near) = (0_u32, 0_u32, None::<usize>);
+    for (index, sample) in samples.iter().enumerate() {
+        let level = sample.abs();
+        if level > peak {
+            peak = level;
+            peak_at = index;
+        }
+        if level >= NEAR_FULL {
+            near_full = near_full.saturating_add(1);
+            if last_near.is_none_or(|last| index - last >= apart) {
+                bursts = bursts.saturating_add(1);
+            }
+            last_near = Some(index);
+        }
+    }
+    let near_gap = (startup_gaps > 0 && peak_at <= startup_frames + near_window)
+        || fault_frame.is_some_and(|fault| peak_at.abs_diff(fault) <= near_window);
+    PeakDetail {
+        peak_at_ms: (peak_at as u64).saturating_mul(1000) / rate as u64,
+        peak_db: if peak > 0.0 {
+            (20.0 * peak.log10()).floor().max(-100.0) as i32
+        } else {
+            -100
+        },
+        near_full,
+        near_full_bursts: bursts,
+        xruns: u32::try_from(xruns).unwrap_or(u32::MAX),
+        near_gap,
     }
 }
 
@@ -563,6 +661,12 @@ pub struct SlowRecord {
     pub local_used: Option<bool>,
     #[serde(default)]
     pub cloud_attempts: Option<Vec<crate::cloud::CloudTrace>>,
+    /// The recording's loudest moment (from 0.3.27): see `PeakDetail`.
+    #[serde(default)]
+    pub peak: Option<PeakDetail>,
+    /// The local-AI punctuation was held back for low memory (from 0.3.27).
+    #[serde(default)]
+    pub memory_hold: Option<MemoryHold>,
 }
 
 /// How giving Esc back before input went (review 2026-12-10, C3-02). Input still goes
@@ -1168,6 +1272,8 @@ impl DiagnosticsStore {
                         cloud_fallback: report.cloud_fallback,
                         local_used: report.local_used,
                         cloud_attempts: report.cloud_attempts.clone(),
+                        peak: report.peak,
+                        memory_hold: report.memory_hold,
                     },
                 );
             }
@@ -1276,6 +1382,8 @@ impl SessionMetrics {
                 tentative_previews: None,
                 tentative_max_ms: None,
                 loudness: None,
+                peak: None,
+                memory_hold: None,
                 cloud_fallback: None,
                 cloud_model: None,
                 cloud_attempts: None,
@@ -1342,6 +1450,8 @@ mod tests {
             gpu: None,
             cloud_fallback: None,
             cloud_attempts: None,
+            peak: None,
+            memory_hold: None,
         };
         let memory = failure.memory.expect("Windows reports the memory state");
         assert!(memory.load_percent <= 100 && memory.commit_percent <= 100);
@@ -1464,6 +1574,51 @@ mod tests {
     }
 
     #[test]
+    fn records_written_before_the_peak_detail_still_load() {
+        let old: FailureReport = serde_json::from_str(
+            r#"{"attempt":3,"stage":"capture_stop","code":"audio_too_short","backend_kind":null,"fault_position":null,"memory":null,"gpu":null}"#,
+        )
+        .unwrap();
+        assert_eq!(old.peak, None);
+        assert_eq!(old.memory_hold, None);
+    }
+
+    #[test]
+    fn a_click_tells_apart_from_a_loud_voice_and_a_gap() {
+        let rate = 48_000;
+        // Quiet speech with one full-scale sample 2 s in: a click from the device.
+        let mut click = vec![0.1_f32; rate as usize * 4];
+        click[96_000] = 1.0;
+        let detail = peak_detail(&click, rate, 0, 4_800, None, 0);
+        assert_eq!(detail.peak_at_ms, 2_000);
+        assert_eq!(detail.peak_db, 0);
+        assert_eq!((detail.near_full, detail.near_full_bursts), (1, 1));
+        assert!(!detail.near_gap);
+        // The same click right after a tolerated gap at the start.
+        let mut early = vec![0.1_f32; rate as usize];
+        early[6_000] = 1.0;
+        let detail = peak_detail(&early, rate, 1, 4_800, None, 1);
+        assert!(detail.near_gap && detail.xruns == 1);
+        // A fatal gap 2 s in, next to the click.
+        assert!(peak_detail(&click, rate, 0, 4_800, Some(97_000), 1).near_gap);
+        // A loud voice: many samples near full scale in three separate moments.
+        let mut voice = vec![0.2_f32; rate as usize * 4];
+        for start in [10_000, 60_000, 150_000] {
+            for sample in &mut voice[start..start + 500] {
+                *sample = 0.95;
+            }
+        }
+        let detail = peak_detail(&voice, rate, 0, 4_800, None, 0);
+        assert_eq!((detail.near_full, detail.near_full_bursts), (1_500, 3));
+        assert_eq!(detail.peak_db, -1);
+        // Silence.
+        assert_eq!(
+            peak_detail(&[0.0; 100], rate, 0, 4_800, None, 0).peak_db,
+            -100
+        );
+    }
+
+    #[test]
     fn a_fault_position_written_before_later_faults_still_loads() {
         let old: FaultPosition =
             serde_json::from_str(r#"{"callback":2,"audio_ms":20,"xruns":3}"#).unwrap();
@@ -1479,6 +1634,22 @@ mod tests {
             available_mb: 1_200,
             commit_percent: 90,
             commit_free_mb: Some(1_800),
+        };
+        let peak = PeakDetail {
+            peak_at_ms: 31_250,
+            peak_db: 0,
+            near_full: 3,
+            near_full_bursts: 1,
+            xruns: 0,
+            near_gap: false,
+        };
+        let hold = MemoryHold {
+            at_end: true,
+            free_mb: 4_500,
+            needed_free_mb: 5_860,
+            model_mb: 3_300,
+            commit_free_mb: Some(9_000),
+            needed_commit_mb: 3_072,
         };
         for attempt in 1..=7 {
             store.failed(FailureReport {
@@ -1496,6 +1667,8 @@ mod tests {
                 gpu: None,
                 cloud_fallback: None,
                 cloud_attempts: None,
+                peak: Some(peak),
+                memory_hold: Some(hold),
             });
         }
         let mut slow =
@@ -1506,6 +1679,8 @@ mod tests {
         slow.capture_callbacks = Some(500);
         slow.startup_xruns = Some(1);
         slow.audio_gap = Some(true);
+        slow.peak = Some(peak);
+        slow.memory_hold = Some(hold);
         // A cloud request that stalled: where it stopped is kept with the slow recording.
         slow.cloud_fallback = Some(crate::cloud::CloudError::Timeout);
         slow.local_used = Some(true);
@@ -1562,6 +1737,12 @@ mod tests {
             kept.memory.and_then(|kept| kept.commit_free_mb),
             Some(1_800)
         );
+        // Where the loudest moment was is kept with both (2026-12-18).
+        assert_eq!(restarted.recent_errors[0].report.peak, Some(peak));
+        assert_eq!(kept.peak, Some(peak));
+        // Why the local-AI punctuation was held back is kept with both (2026-12-18).
+        assert_eq!(restarted.recent_errors[0].report.memory_hold, Some(hold));
+        assert_eq!(kept.memory_hold, Some(hold));
         let trace = &kept.cloud_attempts.as_ref().expect("cloud steps kept")[0];
         assert_eq!(trace.stopped_in, Some(crate::cloud::Step::Send));
         assert!(trace.abandoned);
@@ -1592,6 +1773,8 @@ mod tests {
             gpu: None,
             cloud_fallback: None,
             cloud_attempts: None,
+            peak: None,
+            memory_hold: None,
         }
     }
 

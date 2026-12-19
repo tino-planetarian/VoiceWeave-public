@@ -42,9 +42,11 @@ type Props = {
   onDownload: () => void;
   onImport: (folder: string) => void;
   onCancel: () => void;
+  /** No NVIDIA GPU was found: the standard model is slow here (review 2026-12-17, A5-05). */
+  noNvidiaGpu?: boolean;
 };
 
-export function ModelPanel({ standard, installing, installingPreset = "standard", progress, outcome, onDownload, onImport, onCancel }: Props) {
+export function ModelPanel({ standard, installing, installingPreset = "standard", progress, outcome, onDownload, onImport, onCancel, noNvidiaGpu = false }: Props) {
   const [folder, setFolder] = useState("");
   let body;
   if (installing) {
@@ -59,6 +61,7 @@ export function ModelPanel({ standard, installing, installingPreset = "standard"
       {standard?.files_present
         ? <p>いまは開発用フォルダーのモデルを使っています。アプリ専用の保存先に導入すると、開発用フォルダーがなくても使えます。</p>
         : <p>音声認識には標準モデル（turbo、約1.6GB）が必要です。配布元から取得するか、同じモデルが入ったフォルダーからコピーして導入します。どちらの場合も、ファイルを検査してから使います。</p>}
+      {!standard?.files_present && noNvidiaGpu && <p className="detail warning">このPCにはNVIDIAのGPUが見つからないため、標準モデルは話し終えてから入力されるまで十数秒かかります。CPU向けの「Parakeet 日本語」（約0.6GB、この下の「認識プリセット」から導入）か、「クラウドで認識（Groq）」がおすすめです。</p>}
       <button type="button" onClick={onDownload}>ダウンロードして導入する</button>
       <label className="folder-import">
         コピー元のフォルダー

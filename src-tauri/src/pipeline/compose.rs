@@ -173,49 +173,6 @@ pub(super) fn compose_session_from(
     }
 }
 
-/// Texts the local AI wrote (drafts and composed texts) in this run, newest last, in
-/// memory only. They may still be on the screen when an outside service is chosen next
-/// (review 2026-12-14, C4-02).
-static LOCAL_DRAFTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-const LOCAL_DRAFTS_KEPT: usize = 20;
-/// A sentence this long found in the screen excerpt counts as the local AI's text.
-const LOCAL_DRAFT_PIECE: usize = 8;
-
-pub(super) fn remember_local_draft(text: &str) {
-    if let Ok(mut drafts) = LOCAL_DRAFTS.lock() {
-        drafts.push(text.to_owned());
-        let extra = drafts.len().saturating_sub(LOCAL_DRAFTS_KEPT);
-        drafts.drain(..extra);
-    }
-}
-
-/// The screen excerpt to send with a draft request to `provider`. An outside service gets
-/// none when the excerpt holds a sentence the local AI wrote: what the local AI wrote
-/// never leaves the PC, even shown on the screen (review 2026-12-14, C4-02).
-pub(super) fn screen_excerpt_for(provider: &str, excerpt: &str) -> String {
-    let drafts = LOCAL_DRAFTS
-        .lock()
-        .map(|drafts| drafts.clone())
-        .unwrap_or_default();
-    excerpt_without_drafts(provider, excerpt, &drafts)
-}
-
-fn excerpt_without_drafts(provider: &str, excerpt: &str, drafts: &[String]) -> String {
-    let compact = |text: &str| -> String { text.chars().filter(|c| !c.is_whitespace()).collect() };
-    let screen = compact(excerpt);
-    let shows_a_draft = drafts.iter().any(|draft| {
-        draft
-            .split(['。', '\n', '！', '？', '!', '?'])
-            .map(compact)
-            .any(|piece| piece.chars().count() >= LOCAL_DRAFT_PIECE && screen.contains(&piece))
-    });
-    if provider != "local" && shows_a_draft {
-        String::new()
-    } else {
-        excerpt.to_owned()
-    }
-}
-
 pub(super) fn remember_compose(text: &str, reference: &str, provider: &str) {
     if let Ok(mut last) = LAST_COMPOSE.lock() {
         *last = Some(LastCompose {
@@ -451,28 +408,4 @@ pub(super) fn draft_text(
         original,
         polish.append_original && !context.compose,
     ))
-}
-
-#[cfg(test)]
-mod local_draft_tests {
-    use super::excerpt_without_drafts;
-
-    #[test]
-    fn a_screen_showing_the_local_ai_s_text_is_not_sent_outside() {
-        let drafts = vec![
-            "来週の打ち合わせは火曜日の午後に変更します。資料は前日までに送ります。".to_owned(),
-        ];
-        let screen = "件名: 打ち合わせ\n来週の打ち合わせは 火曜日の午後に変更します。";
-        // Review 2026-12-14, C4-02.
-        assert_eq!(excerpt_without_drafts("openai", screen, &drafts), "");
-        assert_eq!(excerpt_without_drafts("local", screen, &drafts), screen);
-        let other = "減価償却の計算は来週です";
-        assert_eq!(excerpt_without_drafts("openai", other, &drafts), other);
-        // A short common phrase alone does not count.
-        let drafts = vec!["了解です。".to_owned()];
-        assert_eq!(
-            excerpt_without_drafts("openai", "了解です", &drafts),
-            "了解です"
-        );
-    }
 }

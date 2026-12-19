@@ -169,11 +169,13 @@ fn exchange(
     body: Option<&str>,
     timeout: Duration,
 ) -> Result<Vec<u8>, PolishError> {
-    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))
+    // The caller's limit covers connecting and sending too: a stopped Ollama on Windows
+    // makes a connect wait about 2 s for the refusal (review 2026-12-17, A5-01/C5-02).
+    let mut stream = TcpStream::connect_timeout(&address, timeout.min(Duration::from_secs(2)))
         .map_err(|_| PolishError::Unreachable)?;
     stream
         .set_read_timeout(Some(timeout))
-        .and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(5))))
+        .and_then(|()| stream.set_write_timeout(Some(timeout.min(Duration::from_secs(5)))))
         .map_err(|_| PolishError::Unreachable)?;
     let body = body.unwrap_or("");
     let request = format!(
@@ -239,13 +241,21 @@ fn stream_chat(
     abandoned: &dyn Fn() -> bool,
 ) -> Result<Streamed, PolishError> {
     let left = || deadline.saturating_duration_since(std::time::Instant::now());
+    // Cancelled or out of time before anything is sent: nothing reaches Ollama. Sending
+    // keeps to the same deadline (review 2026-12-17, C5-04).
+    if abandoned() {
+        return Err(PolishError::Timeout);
+    }
     if left().is_zero() {
         return Err(PolishError::Timeout);
     }
     let mut stream = TcpStream::connect_timeout(&address, left().min(Duration::from_secs(2)))
         .map_err(|_| PolishError::Unreachable)?;
+    if abandoned() {
+        return Err(PolishError::Timeout);
+    }
     stream
-        .set_write_timeout(Some(Duration::from_secs(5)))
+        .set_write_timeout(Some(left().max(Duration::from_millis(1))))
         .map_err(|_| PolishError::Unreachable)?;
     let request = format!(
         "POST /api/chat HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -1138,13 +1148,19 @@ pub fn punctuate_with_model(
     let deadline = started + budget;
     let mut text = crate::postprocess::punctuate(text).text;
     let chars: Vec<char> = text.chars().collect();
-    // Within what an answer can be lined up with (MAX_ALIGN_CHARS), in order.
+    // Within what an answer can be lined up with (MAX_ALIGN_CHARS), in order. A stretch
+    // too long to fit is left to the rules, not the shorter ones after it (review
+    // 2026-12-17, A5-02).
     let mut total = 0;
     let runs: Vec<std::ops::Range<usize>> = unmarked_runs(&chars, min_run)
         .into_iter()
-        .take_while(|run| {
-            total += run.len() + 1;
-            total <= MAX_ALIGN_CHARS
+        .filter(|run| {
+            let with_break = total + run.len() + 1;
+            let fits = with_break <= MAX_ALIGN_CHARS;
+            if fits {
+                total = with_break;
+            }
+            fits
         })
         .collect();
     // Ollama is not there, or refused the model: the judging is not asked either.
@@ -1281,16 +1297,26 @@ fn place_lines(runs: &[String], answer: &str, done: bool) -> Vec<Result<String, 
     } else {
         lines.len() <= runs.len()
     };
-    if kept_lines {
-        return runs
-            .iter()
+    let by_line: Option<Vec<Result<String, PolishError>>> = kept_lines.then(|| {
+        runs.iter()
             .enumerate()
             .map(|(index, run)| match lines.get(index) {
                 None => Err(PolishError::Timeout),
                 Some(line) if cut && index + 1 == lines.len() => place_prefix(run, line).map(trim),
                 Some(line) => place_marks(run, line).map(trim),
             })
-            .collect();
+            .collect()
+    });
+    // A line that does not match its stretch: the model joined or dropped lines, so the
+    // lines are not trusted and the whole answer is lined up with all the stretches
+    // instead (review 2026-12-17, A5-02/C5-05).
+    if let Some(by_line) = &by_line {
+        if !by_line
+            .iter()
+            .any(|placed| matches!(placed, Err(PolishError::Changed)))
+        {
+            return by_line.clone();
+        }
     }
     let joined = runs.join("\n");
     let placed = if done {
@@ -1311,6 +1337,7 @@ fn place_lines(runs: &[String], answer: &str, done: bool) -> Vec<Result<String, 
                 }
             })
             .collect(),
+        Err(_) if by_line.is_some() => by_line.unwrap_or_default(),
         Err(error) => runs.iter().map(|_| Err(error)).collect(),
     }
 }
@@ -1388,15 +1415,34 @@ fn listed_size_mb(answer: &[u8], model: &str) -> Option<u64> {
     })
 }
 
-/// Whether `model` is loaded now (Ollama's /api/ps): Some(true/false), or None when Ollama
-/// did not answer within `timeout`.
-pub fn is_loaded(endpoint: &str, model: &str, timeout: Duration) -> Option<bool> {
+/// The part of a loaded model in the PC's memory (RAM), in MB, from an /api/ps answer:
+/// its size less what sits in the GPU's memory. None when it is not listed.
+fn listed_ram_mb(answer: &[u8], model: &str) -> Option<u64> {
+    let value: serde_json::Value = serde_json::from_slice(answer).ok()?;
+    let latest = format!("{model}:latest");
+    value["models"].as_array()?.iter().find_map(|entry| {
+        let name = entry["name"].as_str().or_else(|| entry["model"].as_str())?;
+        let size = entry["size"].as_u64()?;
+        let vram = entry["size_vram"].as_u64().unwrap_or(0);
+        (name == model || name == latest).then(|| size.saturating_sub(vram) / (1024 * 1024))
+    })
+}
+
+/// Whether `model` is loaded now (Ollama's /api/ps): Some(Some(MB of it in the PC's
+/// memory)) when loaded, Some(None) when not, None when Ollama did not answer within
+/// `timeout`.
+pub fn loaded_ram_mb(endpoint: &str, model: &str, timeout: Duration) -> Option<Option<u64>> {
     let address = loopback_endpoint(endpoint).ok()?;
     let body = exchange(address, "GET", "/api/ps", None, timeout).ok()?;
     serde_json::from_slice::<serde_json::Value>(&body)
         .ok()?
         .get("models")?;
-    Some(listed_size_mb(&body, model).is_some())
+    Some(listed_ram_mb(&body, model))
+}
+
+/// Whether `model` is loaded now: Some(true/false), or None when Ollama did not answer.
+pub fn is_loaded(endpoint: &str, model: &str, timeout: Duration) -> Option<bool> {
+    loaded_ram_mb(endpoint, model, timeout).map(|ram| ram.is_some())
 }
 
 /// The size of `model` on disk in MB (Ollama's /api/tags), about what it takes in memory
@@ -1447,6 +1493,13 @@ mod tests {
             None
         );
         assert_eq!(super::listed_size_mb(b"not json", "gemma3:4b"), None);
+        // Loaded: the part outside the GPU's memory is what the PC's memory holds
+        // (review 2026-12-17, A5-03).
+        let ps = br#"{"models":[{"name":"gemma3:4b","size":4200000000,"size_vram":3990000000}]}"#;
+        assert_eq!(super::listed_ram_mb(ps, "gemma3:4b"), Some(200));
+        let ps = br#"{"models":[{"name":"gemma3:4b","size":4200000000}]}"#;
+        assert_eq!(super::listed_ram_mb(ps, "gemma3:4b"), Some(4005));
+        assert_eq!(super::listed_ram_mb(br#"{"models":[]}"#, "gemma3:4b"), None);
     }
 
     #[test]
@@ -1689,6 +1742,16 @@ mod tests {
         let placed = place_lines(&runs, answer, true);
         assert_eq!(placed[0], Err(PolishError::Changed));
         assert_eq!(placed[1], Ok("明日は晴れるらしいので、出かける".to_owned()));
+        // Joined lines and cut by the deadline: the first stretch keeps its marks
+        // (review 2026-12-17, A5-02).
+        let answer = "今日は雨だったので、家にいた。明日は晴れるらしいので、出";
+        assert_eq!(
+            place_lines(&runs, answer, false),
+            vec![
+                Ok("今日は雨だったので、家にいた".to_owned()),
+                Ok("明日は晴れるらしいので、出かける".to_owned()),
+            ]
+        );
     }
 
     #[test]

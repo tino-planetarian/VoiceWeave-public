@@ -9,7 +9,7 @@ import { DiagnosticsPanel, newerDiagnostics, type DiagnosticsSnapshot } from "./
 import { afterSave, isOlder, isRevisionConflict, mergeSettings, sameValue } from "./settingsMerge";
 import { GpuPanel, type CudaOutcome, type CudaProgress, type CudaStatus } from "./GpuPanel";
 import { ModelPanel, ModelProgress, type ModelAvailability } from "./ModelPanel";
-import { presetLabel, trialPresets } from "./shared/modelPresets";
+import { presetEngine, presetLabel, trialPresets } from "./shared/modelPresets";
 import { MicrophoneSelect, type InputDevice, type Microphone } from "./MicrophoneSelect";
 import { DictionaryEditor, type DictionaryEntry, type DictionaryPreview } from "./DictionaryEditor";
 import { DictionarySuggestions } from "./DictionarySuggestions";
@@ -427,8 +427,18 @@ function App() {
       .catch((error) => setNotice(`モデルの導入を開始できません: ${String(error)}`));
   };
   const installed = (preset: string) => models.some((model) => model.preset === preset && model.files_present);
+  // The model of the saved preset, not always the standard one: a PC without a GPU may use
+  // only Parakeet (review 2026-12-17, A5-05).
+  const savedPreset = settings?.recognition.preset ?? "standard";
   const needsModel = captureEnabled && !cloudMode && !modelInstalling && models.length > 0
-    && !models.some((model) => model.preset === "standard" && model.files_present);
+    && !engine?.external_override
+    && !models.some((model) => model.preset === savedPreset && model.files_present);
+  // Whisper on the CPU does not recognize while speaking (pipeline/config.rs
+  // streams_while_speaking): no NVIDIA GPU, or the engine fell back to the CPU (review
+  // 2026-12-17, A5-04/C5-07).
+  const whisperPreset = presetEngine(engine?.active_preset ?? savedPreset) === "whisper";
+  const whisperOnCpu = whisperPreset && !cloudMode
+    && (nvidiaGpu === false || (engine?.phase === "ready" && engine.device === "cpu"));
   const hotkeyLabel = (registered: boolean, probeText: string, readyText: string, pendingText: string) => hotkeys
     ? registered ? probeEnabled ? probeText : captureEnabled ? readyText : pendingText : "登録競合・利用不可"
     : "確認中";
@@ -493,7 +503,9 @@ function App() {
         </section>}
         {needsModel && <section className="panel first-run" aria-labelledby="first-run-title">
           <h2 id="first-run-title">はじめに</h2>
-          <p>音声入力には認識モデル（約1.6GB）が必要です。「初期設定」から導入すると、話した言葉を入力できるようになります。NVIDIAのGPUがあるPCでは、続けて「GPU高速化」も導入すると、話し終えてから入力されるまでが大きく速くなります。</p>
+          {nvidiaGpu === false
+            ? <p>音声入力には認識モデルが必要です。このPCにはNVIDIAのGPUが見つからないため、「初期設定」から、CPU向けの「Parakeet 日本語」（約0.6GB）を導入するか、「クラウドで認識（Groq）」を使うのがおすすめです（標準モデルは話し終えてから入力まで十数秒かかります）。</p>
+            : <p>音声入力には認識モデル（約1.6GB）が必要です。「初期設定」から導入すると、話した言葉を入力できるようになります。NVIDIAのGPUがあるPCでは、続けて「GPU高速化」も導入すると、話し終えてから入力されるまでが大きく速くなります。</p>}
           <button type="button" onClick={() => setTab("setup")}>初期設定を開く</button>
         </section>}
         {probeEnabled && <p className="notice" role="alert">開発用入力試験が有効です。F8で固定文を現在の入力先へ貼り付け、Ctrl+Alt+Vで再貼り付けします。</p>}
@@ -584,8 +596,8 @@ function App() {
             <input type="checkbox" checked={settings.screen_context ?? false} disabled={settingsBusy}
               onChange={(event) => setSettings({ ...settings, screen_context: event.target.checked })} />
             画面の言葉を、聞き取りと整形の手がかりにする（試験中）
-          </label>}>録音を始めたときに、入力先と、画面に見えているウィンドウ（最大3つ）の表示中の文字を読みます（メニュー・タブ・ボタン・パスワード欄は読みません）。ふだんの入力では、用語集と辞書の言葉のうち画面に出ているものだけを聞き取りのヒントにします（認識をPC内で行うときは、PC内だけで使います。認識を「クラウド（Groq）」にしているときは、「クラウド認識に添えるヒント」をオンにした場合だけ、Groqへ送られます）。整形モードで外部のAIを使うときは、画面の文字の一部（最大2000字）も参考として送ります。読んだ文字は保存しません（拾った用語は診断タブで確認できます）。</Help>
-          <p className="detail">画面に見えている文字を読みます（保存しません）。外部へ送られるのは、クラウド認識のヒントをオンにしたときと、整形で外部のAIを使うときだけです。</p>
+          </label>}>録音を始めたときに、入力先と、画面に見えているウィンドウ（最大3つ）の表示中の文字を読みます（メニュー・タブ・ボタン・パスワード欄は読みません）。ふだんの入力では、用語集と辞書の言葉のうち画面に出ているものだけを聞き取りのヒントにします（認識をPC内で行うときは、PC内だけで使います。認識を「クラウド（Groq）」にしているときは、「クラウド認識に添えるヒント」をオンにした場合だけ、Groqへ送られます）。整形モードでは、画面の文字の一部（最大2000字）を、整形に使うAIへ参考として渡します。整形に外部のAIを選んでいるときは、画面に映っているメール・Webページ・PC内のAIで作った文なども含めて、その文字がそのサービスへ送られます。読んだ文字は保存しません（拾った用語は診断タブで確認できます）。</Help>
+          <p className="detail">画面に見えている文字を読みます（保存しません）。整形で外部のAIを使うときは、画面の文字（最大2000字）もそのAIへ送られます。クラウド認識のヒントをオンにしたときは、画面に出ていた登録語がGroqへ送られます。</p>
           {settings.punctuation && <>
             <Help className="field-title" title="句読点の補い方">規則は、「です」「ました」「ください」などの文末に「。」を補い、文末に付いた「、」を「。」に直します。早口で句読点のない長い部分には、言葉のつながりから「、」も補います。PC内のAIは録音の後に1回だけ使い、規則の後で、句読点のない長い部分に「、」「。」を補い、「〜た、」「〜だ、」のような区切りが文の終わりかを判断して「。」にします。文字は変えません。</Help>
             <select className="field-select" aria-label="句読点の補い方" value={settings.punctuation.mode} disabled={settingsBusy}
@@ -676,8 +688,10 @@ function App() {
             onDownload={() => startModelInstall(null)}
             onImport={(folder) => startModelInstall(folder)}
             onCancel={() => void invoke("cancel_model_install")}
+            noNvidiaGpu={nvidiaGpu === false}
           />
           <GpuPanel
+            noNvidiaGpu={nvidiaGpu === false}
             status={cuda}
             device={engine?.device ?? null}
             engineReady={engine?.phase === "ready"}
@@ -729,12 +743,14 @@ function App() {
               <p>NVIDIAのGPUがあるPCでは、オンのままがおすすめです。GPUのないPC（認識がCPUで動くとき）で標準・高精度のモデルを使うときは、認識が話す速さに追いつかず、待ちが縮まらないうえに、話している間PCの力を使い切って録音が途切れやすくなるため、オンのままでも自動で使いません（Parakeet 日本語はCPU向けなので使います）。録音が途切れる・認識がおかしいときに、オフにして変わるかを試す使い方もできます。</p></Help>
             <Help title={<label>
               <input type="checkbox" checked={settings.live_preview ?? false}
-                disabled={settingsBusy || cloudMode || !(settings.streaming ?? true)}
+                disabled={settingsBusy || cloudMode || !(settings.streaming ?? true) || whisperOnCpu}
                 onChange={(event) => setSettings({ ...settings, live_preview: event.target.checked })} />
               話している途中の文字を、録音中の表示に出す（試験中）
             </label>}>話しかけの部分も約1秒ごとに仮に認識して薄い色で表示し、話の切れ目で確定した文字に置き換えます。表示のためだけで、入力される文章は変わりません（句読点・整形は入力時に付きます）。話している間のGPUの負担が増えます。</Help>
-            {nvidiaGpu === false && !cloudMode && (settings.streaming ?? true) && settings.recognition.preset !== "parakeet-ja"
-              && <p className="detail">このPCにはNVIDIAのGPUがないため、標準・高精度のモデルでは話しながらの認識を自動で使いません（話し終えてからまとめて認識します）。</p>}
+            {whisperOnCpu && (settings.streaming ?? true)
+              && <p className="detail">{nvidiaGpu === false
+                ? "このPCにはNVIDIAのGPUがないため、標準・高精度のモデルでは話しながらの認識と録音中の文字を自動で使いません（話し終えてからまとめて認識します）。"
+                : "いま認識がCPUで動いているため、話しながらの認識と録音中の文字を自動で使いません（話し終えてからまとめて認識します）。「初期設定」の「GPU高速化」を導入するか、GPUのメモリを空けてエンジンを再準備すると使えます。"}</p>}
             {settings.recognition.preset === "parakeet-ja" && <p className="detail warning">試験中のモデルです。CPUで動き（GPUは使いません）、画面の言葉による2回目の認識などWhisper向けの工夫は使いません。辞書の手がかりも使いません（置き換えは効きます）。</p>}
             {!installed("accurate") && <div className="alias-row">
               <button type="button" disabled={modelInstalling} onClick={() => installModel("accurate")}>高精度モデルを導入（約3GB）</button>

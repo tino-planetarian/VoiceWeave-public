@@ -168,6 +168,7 @@ impl CaptureService {
                                 startup_xrun: false,
                                 mid_xrun: false,
                                 max_duration_reached: false,
+                                peak: None,
                             }),
                         }
                     }
