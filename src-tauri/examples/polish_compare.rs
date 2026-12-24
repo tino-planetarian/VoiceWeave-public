@@ -26,10 +26,10 @@ fn main() {
         })
         .collect();
     if services.is_empty() {
-        let defaults = voiceweave_lib::settings::PolishSettings::default();
+        use voiceweave_lib::cloud::{ANTHROPIC_MODEL, OPENAI_MODEL};
         services = vec![
-            (Provider::OpenAi, defaults.openai_model),
-            (Provider::Anthropic, defaults.anthropic_model),
+            (Provider::OpenAi, OPENAI_MODEL.into()),
+            (Provider::Anthropic, ANTHROPIC_MODEL.into()),
         ];
     }
     let context = Context {

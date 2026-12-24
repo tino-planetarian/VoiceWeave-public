@@ -40,9 +40,15 @@ pub struct CaptureDiagnostics {
     /// What the first fatal error was (see audio.rs), and fatal errors after it.
     pub first_fault: Option<crate::audio::FirstFault>,
     pub later_faults: usize,
+    /// The longest time between two audio callbacks, and the longest up to the first
+    /// fatal error (ms; see audio.rs `CallbackWaits`).
+    pub longest_wait_ms: u64,
+    pub fault_wait_ms: Option<u64>,
     pub timings: CaptureStopTimings,
 }
 
+// One event per recording passes through a channel: its size does not matter.
+#[allow(clippy::large_enum_variant)]
 pub enum CaptureEvent {
     Started(Uuid),
     /// The saved microphone was not present; this recording uses the system default.
@@ -157,6 +163,8 @@ impl CaptureService {
                                 fault_position: None,
                                 first_fault: None,
                                 later_faults: 0,
+                                longest_wait_ms: 0,
+                                fault_wait_ms: None,
                                 timings: CaptureStopTimings {
                                     began: Instant::now(),
                                     stream_stop_ms: 0,
@@ -277,6 +285,7 @@ fn finish(
     let stream_error_kind = capture.capture_error_kind();
     let fault_position = capture.fault_position();
     let (first_fault, later_faults) = capture.first_fault();
+    let (longest_wait_ms, fault_wait_ms) = capture.callback_waits();
     let (result, timings) = capture.stop_measured();
     let diagnostics = CaptureDiagnostics {
         callbacks,
@@ -287,6 +296,8 @@ fn finish(
         fault_position,
         first_fault,
         later_faults,
+        longest_wait_ms,
+        fault_wait_ms,
         timings,
     };
     let result = result.and_then(|audio| {

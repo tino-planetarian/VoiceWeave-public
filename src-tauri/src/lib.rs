@@ -38,6 +38,7 @@ pub mod shortcut;
 pub mod spoken;
 #[cfg(feature = "experimental-audio")]
 pub mod streaming;
+mod update;
 pub mod worker;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -783,6 +784,22 @@ fn open_manual() -> Result<(), String> {
         .map_err(|_| "ブラウザーを開けませんでした".to_owned())
 }
 
+/// This version, and the published one when it is newer (from the last daily check).
+#[tauri::command]
+fn update_status(app: tauri::AppHandle) -> update::UpdateStatus {
+    update::status(&app)
+}
+
+/// Opens the page with the newest installer in the default browser (a fixed address).
+#[tauri::command]
+fn open_download_page() -> Result<(), String> {
+    std::process::Command::new("explorer.exe")
+        .arg(update::DOWNLOAD_URL)
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| "ブラウザーを開けませんでした".to_owned())
+}
+
 /// Development builds expose test-only choices (the tiny validation model).
 #[tauri::command]
 fn development_build() -> bool {
@@ -1043,6 +1060,16 @@ pub fn run() {
             } else {
                 Menu::with_items(app, &[&settings, &quit])?
             };
+            // Many never open the settings window, so the tray menu tells it too.
+            let news = MenuItem::with_id(app, "download_update", "", true, None::<&str>)?;
+            let news_menu = menu.clone();
+            let shown = std::sync::atomic::AtomicBool::new(false);
+            update::start(app.handle().clone(), move |version| {
+                let _ = news.set_text(format!("新しい版 {version} をダウンロード"));
+                if !shown.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                    let _ = news_menu.insert(&news, 0);
+                }
+            });
             TrayIconBuilder::new()
                 .icon(tray_icon())
                 .tooltip("VoiceWeave")
@@ -1072,6 +1099,9 @@ pub fn run() {
                             pipeline.copy_last_result(app);
                         }
                     }
+                    "download_update" => {
+                        let _ = open_download_page();
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -1088,6 +1118,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             answer_memory_prompt,
             open_manual,
+            update_status,
+            open_download_page,
             probe_worker,
             hotkey_status,
             capture_shortcut,

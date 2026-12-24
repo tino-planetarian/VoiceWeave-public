@@ -301,3 +301,23 @@ test('the points inside a stalled send are listed in order', () => {
   const text = component.diagnosticsText({ revision: 34, latest: { ...latest, cloud_attempts: [trace] }, last_error: null });
   assert.match(text, /［送信の内訳: 名前解決開始 0\.000 秒 → 名前解決済み 0\.005 秒 → 接続開始 0\.006 秒 → 接続済み 0\.030 秒］/);
 });
+
+test('a stop that waited for recognition while speaking, and a held-up capture thread, are shown', () => {
+  const waited = { ...latest, stopped_during: 'rescue', stop_waits: { part_ms: 0, rescue_ms: 2100, guess_ms: 0 }, callback_wait_ms: 64, timings: { ...latest.timings, handoff_ms: 2150 } };
+  const text = component.diagnosticsText({ revision: 40, latest: waited, last_error: null });
+  assert.match(text, /止めたとき裏で認識していたもの: 疑わしい区切りの確実な認識し直し。内訳: 認識し直し 2\.100 秒/);
+  assert.match(text, /音声受信の最長の間隔: 0\.064 秒/);
+  assert.match(text, /話しながらの認識の区切りを待った時間（停止後、残りの認識の前）: 2\.150 秒/);
+  // Not measured (older records): no row for it.
+  assert.doesNotMatch(component.diagnosticsText({ revision: 41, latest, last_error: null }), /区切りを待った時間/);
+  const slow = { revision: 42, latest, last_error: null, recent_slow: [{
+    at: 1765000000, earlier_run: false, attempt: 26, model: 'turbo', stop_to_complete_ms: 2706, audio_ms: 19400,
+    worker_ms: 346, path: null, fallback_reason: null, memory: null, gpu: null, handoff_ms: 2300, stopped_during: 'part', stop_waits: { part_ms: 400, rescue_ms: 1900, guess_ms: 0 }, callback_wait_ms: 12,
+  }] };
+  assert.match(component.diagnosticsText(slow), /試行 26: 2\.706 秒.*区切りの待ち 2\.300 秒（話の区切り。内訳: 区切りの認識 0\.400 秒、認識し直し 1\.900 秒）/);
+  assert.doesNotMatch(component.diagnosticsText(slow), /音声受信の最長の間隔 0\.012/);
+  const report = { attempt: 9, stage: 'capture_stream', code: 'audio_stream', backend_kind: 'xrun',
+    fault_position: { callback: 900, audio_ms: 9000, xruns: 1, later_faults: 0, fault_wait_ms: 230 } };
+  assert.match(component.diagnosticsText({ revision: 43, latest, last_error: report, recent_errors: [{ at: 1765000000, earlier_run: false, report }] }),
+    /試行 9: .*録音開始から 9\.00 秒 · それまでの音声受信の最長の間隔 0\.230 秒/);
+});

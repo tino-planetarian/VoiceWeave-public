@@ -14,6 +14,10 @@ pub struct Settings {
     pub recognition: RecognitionSettings,
     pub input_device: InputDevice,
     pub autostart: bool,
+    /// Ask GitHub once a day whether a newer version was published (src/update.rs).
+    /// Files written before the option read as on (user decision, 2026-12-21).
+    #[serde(default = "enabled")]
+    pub check_updates: bool,
     pub dictionary: DictionarySettings,
     /// Remove standalone hesitations ("えーと、"). On by default since the 2026-10-04
     /// joint test on real speech; files written before the option read as on.
@@ -86,10 +90,6 @@ pub struct PolishSettings {
     /// or "compare" (both cloud services at once, both drafts pasted, for testing).
     #[serde(default = "local_provider")]
     pub provider: String,
-    #[serde(default = "default_openai_model")]
-    pub openai_model: String,
-    #[serde(default = "default_anthropic_model")]
-    pub anthropic_model: String,
     /// What the speaker usually talks about, given to the drafting model so that terms of
     /// their field are written correctly (for example 計上 in accounting).
     #[serde(default = "default_profile")]
@@ -123,14 +123,6 @@ fn local_provider() -> String {
     "local".into()
 }
 
-fn default_openai_model() -> String {
-    "gpt-6-luna".into()
-}
-
-fn default_anthropic_model() -> String {
-    "claude-haiku-5-5".into()
-}
-
 pub const DEFAULT_POLISH_SHORTCUT: &str = "F9";
 
 impl Default for PolishSettings {
@@ -142,8 +134,6 @@ impl Default for PolishSettings {
             endpoint: crate::polish::DEFAULT_ENDPOINT.into(),
             append_original: true,
             provider: local_provider(),
-            openai_model: default_openai_model(),
-            anthropic_model: default_anthropic_model(),
             profile: default_profile(),
             fallback: true,
             compose_enabled: true,
@@ -332,6 +322,7 @@ impl Default for Settings {
             },
             input_device: InputDevice::SystemDefault,
             autostart: false,
+            check_updates: true,
             dictionary: DictionarySettings::default(),
             remove_fillers: true,
             tidy_numbers: true,
@@ -413,11 +404,6 @@ impl Settings {
                 "整形に使うモデル名が空か、100文字を超えています".into(),
             ));
         }
-        let model_name_ok = |name: &str| {
-            !name.trim().is_empty()
-                && name.chars().count() <= 100
-                && !name.chars().any(char::is_control)
-        };
         if polish.profile.chars().count() > 300
             || polish.profile.chars().any(|c| c.is_control() && c != '\n')
         {
@@ -440,9 +426,7 @@ impl Settings {
         if !matches!(
             polish.provider.as_str(),
             "local" | "openai" | "anthropic" | "compare"
-        ) || !model_name_ok(&polish.openai_model)
-            || !model_name_ok(&polish.anthropic_model)
-        {
+        ) {
             return Err(SettingsError::Invalid(
                 "整形に使うAIの設定が正しくありません".into(),
             ));
@@ -618,6 +602,23 @@ mod tests {
         assert!(settings.validate().is_ok());
         assert!(Settings::default().remove_fillers);
         assert!(settings.tidy_numbers && settings.fix_restatements);
+    }
+
+    /// Before 0.3.28 the outside AI's model was chosen in the settings; a saved name is
+    /// left out, and the rest is kept.
+    #[test]
+    fn a_saved_outside_model_name_is_dropped_and_the_rest_kept() {
+        let mut old = serde_json::to_value(Settings::default()).unwrap();
+        old["polish"]["provider"] = "openai".into();
+        old["polish"]["openai_model"] = "gpt-old".into();
+        old["polish"]["anthropic_model"] = "claude-old".into();
+        old.as_object_mut().unwrap().remove("check_updates");
+        let settings: Settings = serde_json::from_value(old).expect("old file parses");
+        assert!(settings.validate().is_ok());
+        assert_eq!(settings.polish.provider, "openai");
+        assert!(settings.check_updates);
+        let saved = serde_json::to_string(&settings).unwrap();
+        assert!(!saved.contains("gpt-old") && !saved.contains("claude-old"));
     }
 
     #[test]

@@ -3,7 +3,7 @@ use audioadapter_buffers::owned::InterleavedOwned;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream};
 use rubato::{Fft, FixedSync, Resampler};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -66,6 +66,70 @@ pub struct CaptureStopTimings {
     pub conversion_ms: u64,
 }
 
+/// When the data callbacks arrived, to tell a capture thread that was held up (WASAPI then
+/// drops what did not fit its buffer and reports a gap, an Xrun) from other causes.
+/// Times only, never audio.
+#[derive(Default)]
+struct CallbackWaits {
+    origin: std::sync::OnceLock<Instant>,
+    /// Microseconds from the first callback to the latest, plus one (0: none yet).
+    last_us: AtomicU64,
+    /// The longest time between two callbacks in this recording.
+    longest_us: AtomicU64,
+    /// The longest wait up to the first fatal error, plus one (0: no fatal error, or it
+    /// came before any audio). Not the time since the previous callback: after a hold-up
+    /// the audio still in the buffer arrives at once before the gap is reported, so that
+    /// time is always about 0 (seen 2026-12-24).
+    fault_wait_us: AtomicU64,
+}
+
+impl CallbackWaits {
+    fn now_us(&self) -> u64 {
+        let origin = self.origin.get_or_init(Instant::now);
+        u64::try_from(origin.elapsed().as_micros()).unwrap_or(u64::MAX - 1) + 1
+    }
+
+    fn arrived(&self) {
+        let now = self.now_us();
+        let previous = self.last_us.swap(now, Ordering::AcqRel);
+        if previous != 0 {
+            self.longest_us
+                .fetch_max(now.saturating_sub(previous), Ordering::AcqRel);
+        }
+    }
+
+    /// At the first fatal error: the longest the thread had gone without audio so far.
+    fn fault(&self) {
+        let last = self.last_us.load(Ordering::Acquire);
+        if last != 0 {
+            let since = self.now_us().saturating_sub(last);
+            let longest = since.max(self.longest_us.load(Ordering::Acquire));
+            let _ = self.fault_wait_us.compare_exchange(
+                0,
+                longest.saturating_add(1),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
+    }
+
+    /// The longest wait (ms), and the longest up to the first fatal error (ms) if any.
+    fn report(&self) -> (u64, Option<u64>) {
+        let fault = self.fault_wait_us.load(Ordering::Acquire);
+        (
+            self.longest_us.load(Ordering::Acquire) / 1000,
+            (fault != 0).then(|| (fault - 1) / 1000),
+        )
+    }
+}
+
+/// How much audio WASAPI may hold for us. The callback still runs every device period
+/// (about 10 ms); a larger buffer only gives a held-up capture thread more time before
+/// audio is lost. The default (0) leaves about one period of slack, so a thread held up
+/// for some tens of ms lost audio and stopped the recording (6 gaps in 535 recordings
+/// with free memory, 2026-12; hypothesis, to be checked with `CallbackWaits`).
+const CAPTURE_BUFFER_MS: u32 = 200;
+
 struct Shared {
     samples: Mutex<RawSamples>,
     max_frames: usize,
@@ -108,6 +172,7 @@ struct Shared {
     /// Captured frames in the first 0.1 s: one Xrun this early is a start-up gap (before
     /// anyone speaks), reported as a warning instead of failing the recording.
     startup_frames: usize,
+    waits: CallbackWaits,
 }
 
 trait ToF32 {
@@ -256,6 +321,7 @@ pub fn prepare_capture_priority() {}
 /// `carry` holds copy frames the callback could not hand over yet (the reader held the
 /// copy's lock at that instant); they go with the next block.
 fn consume<T: CaptureSample>(data: &[T], shared: &Shared, carry: &mut Vec<f32>) {
+    shared.waits.arrived();
     if shared.callback_count.fetch_add(1, Ordering::Relaxed) == 0 {
         let boosted = boost_capture_thread();
         shared.priority_boosted.store(boosted, Ordering::Release);
@@ -377,6 +443,7 @@ fn mark_stream_error(shared: &Shared, kind: cpal::ErrorKind) {
                 shared.frame_count.load(Ordering::Acquire),
                 Ordering::Release,
             );
+            shared.waits.fault();
             let first = match (kind == cpal::ErrorKind::Xrun, starting) {
                 (true, true) => FAULT_STARTUP_GAPS,
                 (true, false) => FAULT_MID_GAP,
@@ -575,6 +642,7 @@ impl AudioCapture {
             fault_frames: AtomicUsize::new(usize::MAX),
             first_fault: AtomicU8::new(FAULT_NONE),
             later_faults: AtomicUsize::new(0),
+            waits: CallbackWaits::default(),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
             fault_kind: Mutex::new(None),
@@ -585,12 +653,18 @@ impl AudioCapture {
             tap_overflow: AtomicBool::new(false),
             startup_frames: sample_rate as usize / 10,
         });
-        let config = supported.config();
-        let stream = match supported.sample_format() {
-            SampleFormat::F32 => build_stream::<f32>(&device, config, shared.clone())?,
-            SampleFormat::I16 => build_stream::<i16>(&device, config, shared.clone())?,
-            SampleFormat::U16 => build_stream::<u16>(&device, config, shared.clone())?,
-            _ => return Err(AudioError::UnsupportedFormat),
+        let build = |config: cpal::StreamConfig| match supported.sample_format() {
+            SampleFormat::F32 => build_stream::<f32>(&device, config, shared.clone()),
+            SampleFormat::I16 => build_stream::<i16>(&device, config, shared.clone()),
+            SampleFormat::U16 => build_stream::<u16>(&device, config, shared.clone()),
+            _ => Err(AudioError::UnsupportedFormat),
+        };
+        let mut config = supported.config();
+        config.buffer_size = cpal::BufferSize::Fixed(sample_rate * CAPTURE_BUFFER_MS / 1000);
+        // A device that refuses the larger buffer records as before.
+        let stream = match build(config) {
+            Ok(stream) => stream,
+            Err(_) => build(supported.config())?,
         };
         stream
             .play()
@@ -664,6 +738,12 @@ impl AudioCapture {
             audio_ms,
             self.shared.xruns.load(Ordering::Acquire),
         ))
+    }
+
+    /// The longest time between two data callbacks (ms), and the longest up to the first
+    /// fatal error (ms), if there was one after audio began.
+    pub fn callback_waits(&self) -> (u64, Option<u64>) {
+        self.shared.waits.report()
     }
 
     /// What the first fatal error was, and how many fatal errors followed it.
@@ -780,6 +860,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_hold_up_before_a_gap_is_kept_although_audio_arrived_right_before_it() {
+        let waits = CallbackWaits::default();
+        assert_eq!(waits.report(), (0, None));
+        waits.fault(); // Before any audio: no wait to tell.
+        waits.arrived();
+        // Held up, then the buffered audio at once, then the gap.
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        waits.arrived();
+        waits.arrived();
+        waits.fault();
+        // Only the first gap counts, and a longer wait after it does not change it.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        waits.arrived();
+        waits.fault();
+        let (longest, fault) = waits.report();
+        assert!(longest >= 300, "{longest}");
+        assert!(
+            fault.is_some_and(|fault| (40..300).contains(&fault)),
+            "{fault:?}"
+        );
+    }
+
+    #[test]
     fn start_failure_categories_preserve_only_fixed_backend_codes() {
         assert_eq!(
             AudioError::InputConfigFailed(cpal::ErrorKind::PermissionDenied).diagnostic(),
@@ -856,6 +959,7 @@ mod tests {
             fault_frames: AtomicUsize::new(usize::MAX),
             first_fault: AtomicU8::new(FAULT_NONE),
             later_faults: AtomicUsize::new(0),
+            waits: CallbackWaits::default(),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
             fault_kind: Mutex::new(None),
@@ -905,6 +1009,7 @@ mod tests {
             fault_frames: AtomicUsize::new(usize::MAX),
             first_fault: AtomicU8::new(FAULT_NONE),
             later_faults: AtomicUsize::new(0),
+            waits: CallbackWaits::default(),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
             fault_kind: Mutex::new(None),
@@ -951,6 +1056,7 @@ mod tests {
             fault_frames: AtomicUsize::new(usize::MAX),
             first_fault: AtomicU8::new(FAULT_NONE),
             later_faults: AtomicUsize::new(0),
+            waits: CallbackWaits::default(),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
             fault_kind: Mutex::new(None),
@@ -986,6 +1092,7 @@ mod tests {
             fault_frames: AtomicUsize::new(usize::MAX),
             first_fault: AtomicU8::new(FAULT_NONE),
             later_faults: AtomicUsize::new(0),
+            waits: CallbackWaits::default(),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
             fault_kind: Mutex::new(None),
@@ -1037,6 +1144,7 @@ mod tests {
             fault_frames: AtomicUsize::new(usize::MAX),
             first_fault: AtomicU8::new(FAULT_NONE),
             later_faults: AtomicUsize::new(0),
+            waits: CallbackWaits::default(),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
             fault_kind: Mutex::new(None),
@@ -1086,6 +1194,7 @@ mod tests {
             fault_frames: AtomicUsize::new(usize::MAX),
             first_fault: AtomicU8::new(FAULT_NONE),
             later_faults: AtomicUsize::new(0),
+            waits: CallbackWaits::default(),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
             fault_kind: Mutex::new(None),
@@ -1134,6 +1243,7 @@ mod tests {
             fault_frames: AtomicUsize::new(usize::MAX),
             first_fault: AtomicU8::new(FAULT_NONE),
             later_faults: AtomicUsize::new(0),
+            waits: CallbackWaits::default(),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
             fault_kind: Mutex::new(None),
@@ -1175,6 +1285,7 @@ mod tests {
             fault_frames: AtomicUsize::new(usize::MAX),
             first_fault: AtomicU8::new(FAULT_NONE),
             later_faults: AtomicUsize::new(0),
+            waits: CallbackWaits::default(),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
             fault_kind: Mutex::new(None),
@@ -1228,6 +1339,7 @@ mod tests {
             fault_frames: AtomicUsize::new(usize::MAX),
             first_fault: AtomicU8::new(FAULT_NONE),
             later_faults: AtomicUsize::new(0),
+            waits: CallbackWaits::default(),
             last_error: Mutex::new(None),
             last_error_kind: Mutex::new(None),
             fault_kind: Mutex::new(None),

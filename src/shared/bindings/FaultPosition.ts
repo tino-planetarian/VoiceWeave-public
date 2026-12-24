@@ -17,4 +17,9 @@ xruns: number,
  * Fatal errors after the first one (which alone decides the kind). Absent in
  * records written before 2026-12-11.
  */
-later_faults: number, };
+later_faults: number, 
+/**
+ * The longest time between two audio callbacks up to the error (ms; from 0.3.28).
+ * Longer than the capture buffer: the thread was held up and WASAPI dropped audio.
+ */
+fault_wait_ms: number | null, };

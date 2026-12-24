@@ -78,6 +78,9 @@ h3 { margin: 0 0 6px; font-size: 15px; }
 .tab { border: 1px solid transparent; border-bottom: none; border-radius: 8px 8px 0 0; padding: 8px 16px; color: #aab9d6; }
 .tab.active { border-color: #344362; background: #1a263b; color: #e8efff; font-weight: 700; }
 .tab-badge { display: inline-grid; place-items: center; width: 16px; height: 16px; margin-left: 6px; border-radius: 50%; background: #e0a050; color: #101827; font-size: 11px; font-weight: 800; }
+.update-notice { display: flex; align-items: center; gap: 12px; }
+.update-notice p { margin: 0; flex: 1; }
+.update-notice button { flex: none; }
 .notice { margin: 10px 0; padding: 8px 12px; border: 1px solid #344362; border-radius: 8px; color: #c0cce2; font-size: 13px; }
 .page-note { color: #8c9cba; font-size: 13px; margin: 12px 0 0; }
 .setup-group > .panel, .setup-group > .setup-item { margin: 0; padding: 16px 0 0; border: none; border-top: 1px solid #344362; border-radius: 0; background: none; margin-top: 16px; }

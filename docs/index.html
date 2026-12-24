@@ -294,7 +294,7 @@ footer { color: var(--sub); font-size: 14px; padding: 24px 0 56px; text-align: c
   <ol class="steps" start="3" style="counter-reset: s 2">
     <li>インストールが終わると、VoiceWeaveは画面右下の<b>タスクトレイ</b>に常駐します。トレイのアイコンを右クリック →「設定を開く」で設定画面が開きます。</li>
   </ol>
-  <p class="note"><strong>新しい版に更新するとき</strong>トレイのアイコンからVoiceWeaveを終了してから、新しいインストーラーを実行します。設定・辞書・認識モデルはそのまま残ります。</p>
+  <p class="note"><strong>新しい版に更新するとき</strong>トレイのアイコンからVoiceWeaveを終了してから、新しいインストーラーを実行します。設定・辞書・認識モデルはそのまま残ります。新しい版が出ると、設定画面とトレイのメニューでお知らせします（「初期設定」タブでオフにできます）。</p>
 </section>
 
 <section class="chapter" id="first">
@@ -363,7 +363,7 @@ footer { color: var(--sub); font-size: 14px; padding: 24px 0 56px; text-align: c
   <table>
     <tr><th>AI</th><th>特徴</th></tr>
     <tr><td>このPC内のAI</td><td>無料で、文章はPCの外に出ません。<a href="https://ollama.com/">Ollama</a> が必要です（「Ollama を確認」から導入を案内します）。GPUのあるPC向け</td></tr>
-    <tr><td>OpenAI / Anthropic</td><td>外部のAI。各社のAPIキーが必要で、使った分だけ料金がかかります（1回あたり0.1円程度）</td></tr>
+    <tr><td>OpenAI / Anthropic</td><td>外部のAI。各社のAPIキーが必要で、使った分だけ料金がかかります（1回あたり0.1円程度）。使うモデルは、確認済みのものにVoiceWeaveが決めています</td></tr>
   </table>
   <p class="note"><strong>APIキーの保管</strong>入力したAPIキーはWindowsの資格情報マネージャーに保存され、ファイルや画面には残りません。</p>
   <p class="warn"><strong>AIが作った文は「下書き」です</strong>送る前に必ず読み直してください。</p>
@@ -419,6 +419,7 @@ footer { color: var(--sub); font-size: 14px; padding: 24px 0 56px; text-align: c
     <li>録音した音声と認識した文章は保存しません（直前の結果をメモリに持つだけで、終了すると消えます）。</li>
     <li>声がPCの外に出るのは、認識を「クラウド（Groq）」にしたときだけです。</li>
     <li>文章がPCの外に出るのは、整形・作文に外部のAI（OpenAI / Anthropic）を選んだときだけです。</li>
+    <li>新しい版があるかを、1日1回GitHubに問い合わせます（声や文章は送りません）。「初期設定」タブでオフにできます。</li>
   </ul>
   <p>このソフトは <a href="https://github.com/tino-planetarian/VoiceWeave-public/blob/main/LICENSE">PolyForm Noncommercial License 1.0.0</a> で公開しています。非営利の使用・改造・共有は自由で、個人が自分の仕事の道具として使うことも認めています。販売、有料での配布、有料サービスへの組み込みはできません。</p>
   <p class="note"><strong>よかったら、使ってみてください</strong>個人が趣味と学習を兼ねて、AIと一緒に作っている試用版です。すべてのPCで確かめられてはいませんが、文章入力が少しでも楽になればうれしいです。気づいたことはぜひ教えてください。改造も大歓迎です。</p>

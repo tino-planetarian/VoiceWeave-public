@@ -35,6 +35,14 @@ pub enum Provider {
     Groq,
 }
 
+/// The drafting models. The user does not choose one (user decision, 2026-12-21): a model
+/// comes with the request options that suit it (see `complete`), so only models tried here
+/// for quality, speed and cost are used, and a new one arrives with a new version of the
+/// app. When changing one: compare with scripts/eval/polish-compare.py, check the options,
+/// and update src/PolishPanel.tsx (names and the price; a test compares the names).
+pub const OPENAI_MODEL: &str = "gpt-6-luna";
+pub const ANTHROPIC_MODEL: &str = "claude-haiku-5-5";
+
 impl Provider {
     pub fn parse(name: &str) -> Option<Self> {
         match name {
@@ -93,8 +101,10 @@ pub enum CloudError {
     Unauthorized,
     /// 429: rate limit or no credit left.
     Limited,
-    /// Another HTTP error, for example an unknown model name.
+    /// Another HTTP error.
     Rejected,
+    /// Drafts only, 404: the service no longer has the model (or not for this account).
+    ModelGone,
     BadResponse,
     Empty,
     /// Recognition only: no answer yet when this PC's text was taken after the grace
@@ -112,6 +122,7 @@ impl CloudError {
             Self::Unauthorized => "APIキーが正しくないか、無効になっています",
             Self::Limited => "利用上限に達したか、残高が足りません",
             Self::Rejected => "要求を受け付けませんでした",
+            Self::ModelGone => "このAIのモデルを使えません。VoiceWeaveを新しい版に更新してください",
             Self::BadResponse | Self::Empty => "応答を読めませんでした",
         }
     }
@@ -127,7 +138,10 @@ impl CloudError {
             Self::Unauthorized => "外部AIのAPIキーが正しくないため、元の文を入力しました",
             Self::Limited => "外部AIの利用上限か残高不足のため、元の文を入力しました",
             Self::Rejected => {
-                "外部AIが要求を受け付けなかったため（モデル名など）、元の文を入力しました"
+                "外部AIが要求を受け付けなかったため、元の文を入力しました"
+            }
+            Self::ModelGone => {
+                "外部AIのモデルを使えないため、元の文を入力しました。VoiceWeaveを新しい版に更新してください"
             }
             Self::BadResponse | Self::Empty => {
                 "外部AIの応答を読めなかったため、元の文を入力しました"
@@ -399,7 +413,7 @@ impl Tracker<'_> {
 }
 
 /// One HTTPS request to `host`. Returns the status code and body.
-fn https(
+pub(crate) fn https(
     host: &str,
     method: &str,
     path: &str,
@@ -578,6 +592,14 @@ fn check_status(status: u32) -> Result<(), CloudError> {
     }
 }
 
+/// For a draft request, where 404 means the model.
+fn check_draft_status(status: u32) -> Result<(), CloudError> {
+    match status {
+        404 => Err(CloudError::ModelGone),
+        _ => check_status(status),
+    }
+}
+
 fn auth_headers(provider: Provider, key: &str) -> Vec<(&'static str, String)> {
     match provider {
         Provider::OpenAi | Provider::Groq => vec![("Authorization", format!("Bearer {key}"))],
@@ -691,7 +713,7 @@ pub fn complete(
         Some(body.as_bytes()),
         timeout,
     )?;
-    check_status(status)?;
+    check_draft_status(status)?;
     let value: serde_json::Value =
         serde_json::from_slice(&response).map_err(|_| CloudError::BadResponse)?;
     completion_text(provider, &value)
@@ -754,7 +776,7 @@ impl CloudError {
             Self::Unauthorized => "GroqのAPIキーが正しくないため、このPCで認識しました",
             Self::Limited => "Groqの利用上限に達したため、このPCで認識しました",
             Self::Empty => "クラウドでは声を聞き取れなかったため、このPCの結果を使いました",
-            Self::Rejected | Self::BadResponse => {
+            Self::Rejected | Self::ModelGone | Self::BadResponse => {
                 "クラウドで認識できなかったため、このPCで認識しました"
             }
         }
@@ -976,6 +998,7 @@ impl Timed {
             ms: (self.seconds * 1000.0).round() as u64,
             ok: self.result.is_ok(),
             fallback: false,
+            model_gone: matches!(self.result, Err(CloudError::ModelGone)),
         }
     }
 }
@@ -1118,7 +1141,20 @@ mod tests {
         assert_eq!(check_status(200), Ok(()));
         assert_eq!(check_status(401), Err(CloudError::Unauthorized));
         assert_eq!(check_status(429), Err(CloudError::Limited));
+        // Recognition tries its next model after a 404; a draft tells the user to update.
         assert_eq!(check_status(404), Err(CloudError::Rejected));
+        assert_eq!(check_draft_status(404), Err(CloudError::ModelGone));
+        assert_eq!(check_draft_status(500), Err(CloudError::Rejected));
+        assert_eq!(check_draft_status(200), Ok(()));
+    }
+
+    /// The screen names the models that are really used.
+    #[test]
+    fn the_settings_screen_names_the_models_in_use() {
+        let screen = include_str!("../../src/PolishPanel.tsx");
+        for model in [OPENAI_MODEL, ANTHROPIC_MODEL] {
+            assert!(screen.contains(&format!("model: \"{model}\"")), "{model}");
+        }
     }
 
     /// Network check without a key: both services must answer over HTTPS with "not

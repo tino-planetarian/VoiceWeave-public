@@ -16,6 +16,8 @@ import type { PunctuationCalls } from "./PunctuationCalls";
 import type { PunctuationSteps } from "./PunctuationSteps";
 import type { RecognitionPath } from "./RecognitionPath";
 import type { Recovery } from "./Recovery";
+import type { StopDuring } from "./StopDuring";
+import type { StopWaits } from "./StopWaits";
 import type { Timings } from "./Timings";
 
 export type AttemptReport = { attempt: number, model: DiagnosticModel, outcome: Outcome, timings: Timings, startup_xruns: number | null, capture_callbacks: number | null, input_frames: number | null, recognition_path: RecognitionPath | null, fallback_reason: FallbackReason | null, 
@@ -123,6 +125,18 @@ tentative_previews: number | null,
  * The slowest of those guesses.
  */
 tentative_max_ms: number | null, 
+/**
+ * What recognition while speaking was doing when the stop came (from 0.3.28).
+ */
+stopped_during: StopDuring | null, 
+/**
+ * How that wait divides (from 0.3.28).
+ */
+stop_waits: StopWaits | null, 
+/**
+ * The longest time between two audio callbacks in this recording (ms, from 0.3.28).
+ */
+callback_wait_ms: number | null, 
 /**
  * How loud the recording was (numbers only, never the sound): see `Loudness`.
  */

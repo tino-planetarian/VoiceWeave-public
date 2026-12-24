@@ -152,6 +152,14 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                 metrics.report.timings.conversion_ms = Some(diagnostics.timings.conversion_ms);
                 metrics.report.startup_xruns = Some(diagnostics.startup_xruns);
                 metrics.report.capture_callbacks = Some(diagnostics.callbacks);
+                metrics.report.callback_wait_ms = Some(diagnostics.longest_wait_ms);
+                // The capture thread finished the stop when it sent this event; the
+                // main loop takes it once recognition while speaking is done.
+                metrics.report.timings.handoff_ms = Some(
+                    diagnostics::elapsed_ms(diagnostics.timings.began).saturating_sub(
+                        diagnostics.timings.stream_stop_ms + diagnostics.timings.conversion_ms,
+                    ),
+                );
                 metrics.report.input_frames = Some(diagnostics.frames);
                 if let Ok(audio) = &result {
                     metrics.report.timings.audio_duration_ms =
@@ -215,6 +223,7 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                                     audio_ms,
                                     xruns,
                                     later_faults: diagnostics.later_faults,
+                                    fault_wait_ms: diagnostics.fault_wait_ms,
                                 },
                             ),
                     );
@@ -260,6 +269,7 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                                 audio_ms,
                                 xruns,
                                 later_faults: diagnostics.later_faults,
+                                fault_wait_ms: diagnostics.fault_wait_ms,
                             },
                         ),
                 );
@@ -803,6 +813,7 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                                 .find(|draft| draft.fallback && draft.ok)
                                 .map(|draft| draft.service.clone());
                             let used_backup = backup_service.is_some();
+                            let model_gone = cloud_drafts.iter().any(|draft| draft.model_gone);
                             // The polish model pushed the punctuation model off the GPU
                             // (6 GB holds one); load it back now, not at the next recording.
                             if let Some(punctuation) = local_polish
@@ -846,7 +857,11 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                                     if used_backup {
                                         notice(
                                             app,
-                                            "選んだAIの応答が遅いため、もう一方のAIで整形しました",
+                                            if model_gone {
+                                                "選んだAIのモデルを使えないため、もう一方のAIで整形しました。VoiceWeaveを新しい版に更新してください"
+                                            } else {
+                                                "選んだAIの応答が遅いため、もう一方のAIで整形しました"
+                                            },
                                         );
                                     }
                                     text

@@ -11,6 +11,8 @@ import type { PeakDetail } from "./PeakDetail";
 import type { PunctuationCalls } from "./PunctuationCalls";
 import type { PunctuationSteps } from "./PunctuationSteps";
 import type { RecognitionPath } from "./RecognitionPath";
+import type { StopDuring } from "./StopDuring";
+import type { StopWaits } from "./StopWaits";
 
 /**
  * A recording that took long from stop to text, kept across restarts. Times and fixed
@@ -51,4 +53,17 @@ peak: PeakDetail | null,
 /**
  * The local-AI punctuation was held back for low memory (from 0.3.27).
  */
-memory_hold: MemoryHold | null, };
+memory_hold: MemoryHold | null, 
+/**
+ * An outside AI no longer had the drafting model (from 0.3.28).
+ */
+draft_model_gone: boolean, 
+/**
+ * The wait for recognition while speaking after the stop, and what it was doing
+ * (from 0.3.28): see `Timings::handoff_ms` and `StopDuring`.
+ */
+handoff_ms: number | null, stopped_during: StopDuring | null, stop_waits: StopWaits | null, 
+/**
+ * The longest time between two audio callbacks (ms, from 0.3.28).
+ */
+callback_wait_ms: number | null, };

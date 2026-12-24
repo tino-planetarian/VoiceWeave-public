@@ -66,7 +66,7 @@ impl DraftError {
                 C::Timeout | C::Late => P::Timeout,
                 C::BadResponse => P::BadResponse,
                 C::Empty => P::Empty,
-                C::NoKey | C::Unauthorized | C::Limited | C::Rejected => P::Rejected,
+                C::NoKey | C::Unauthorized | C::Limited | C::Rejected | C::ModelGone => P::Rejected,
             }
             .into(),
         }
@@ -210,7 +210,8 @@ pub(super) fn fallback_after(original: &str) -> Duration {
 
 /// The chosen service's draft; if it has not answered within `after` and a backup is
 /// given, the backup is asked too and the first successful answer is used (the other one
-/// is left to finish on its own). Reports the drafts that answered before the return.
+/// is left to finish on its own). A chosen service that no longer has the model answers at
+/// once; the backup is asked then too. Reports the drafts that answered before the return.
 pub(super) fn first_draft(
     chosen: (crate::cloud::Provider, String),
     backup: Option<(crate::cloud::Provider, String)>,
@@ -259,7 +260,14 @@ pub(super) fn race_drafts(
     match receiver.recv_timeout(after) {
         Ok((fallback, draft)) => {
             waiting -= 1;
+            let gone = draft.as_ref().is_some_and(|draft| {
+                matches!(draft.result, Err(crate::cloud::CloudError::ModelGone))
+            });
             answers.extend(draft.map(|draft| (fallback, draft)));
+            if let Some(backup) = backup.filter(|_| gone && !abandoned.is_set()) {
+                ask(backup, true);
+                waiting += 1;
+            }
         }
         Err(_) => {
             // After a cancel nobody wants the draft: do not send the text to a second
@@ -287,7 +295,16 @@ pub(super) fn race_drafts(
             ..draft.report()
         });
     }
-    match answers.iter().position(|(_, draft)| draft.result.is_ok()) {
+    // Without a draft, a model that is gone is what the user can act on (update the app).
+    let told = answers
+        .iter()
+        .position(|(_, draft)| draft.result.is_ok())
+        .or_else(|| {
+            answers.iter().position(|(_, draft)| {
+                matches!(draft.result, Err(crate::cloud::CloudError::ModelGone))
+            })
+        });
+    match told {
         Some(index) => answers.swap_remove(index).1,
         None => answers
             .pop()
@@ -315,11 +332,11 @@ pub(super) fn draft_text(
     }
     let cloud = |provider: Provider| -> (Provider, String) {
         let model = match provider {
-            Provider::OpenAi => polish.openai_model.clone(),
-            Provider::Anthropic => polish.anthropic_model.clone(),
+            Provider::OpenAi => crate::cloud::OPENAI_MODEL,
+            Provider::Anthropic => crate::cloud::ANTHROPIC_MODEL,
             Provider::Groq => unreachable!("Groq only recognizes speech"),
         };
-        (provider, model)
+        (provider, model.to_owned())
     };
     let system = crate::polish::system_prompt_for(context);
     let user = crate::polish::user_message(original, context);

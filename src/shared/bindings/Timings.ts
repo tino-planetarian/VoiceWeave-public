@@ -13,4 +13,9 @@ polish_ms: number | null,
 /**
  * Waiting for the local model's punctuation (that option only).
  */
-punctuation_ms: number | null, };
+punctuation_ms: number | null, 
+/**
+ * From the end of the stop to the start of recognizing the rest: time the last part
+ * waited for recognition while speaking to finish (from 0.3.28).
+ */
+handoff_ms: number | null, };

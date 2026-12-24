@@ -7,6 +7,8 @@ import type { DiagnosticModel } from "./shared/bindings/DiagnosticModel";
 import type { DiagnosticsSnapshot } from "./shared/bindings/DiagnosticsSnapshot";
 import type { EscapeStats } from "./shared/bindings/EscapeStats";
 import type { FailureReport } from "./shared/bindings/FailureReport";
+import type { StopDuring } from "./shared/bindings/StopDuring";
+import type { StopWaits } from "./shared/bindings/StopWaits";
 import type { FailureStage } from "./shared/bindings/FailureStage";
 import type { FallbackReason } from "./shared/bindings/FallbackReason";
 import type { GapStats } from "./shared/bindings/GapStats";
@@ -88,7 +90,7 @@ const when = (at: number) => new Date(at * 1000).toLocaleString("ja-JP", { month
 const runLabel = (earlier: boolean) => earlier ? "（前回までの起動）" : "";
 function errorLine(record: { at: number; earlier_run: boolean; report: FailureReport }) {
   const { report } = record;
-  const position = report.fault_position ? ` · 録音開始から ${(report.fault_position.audio_ms / 1000).toFixed(2)} 秒${laterFaults(report.fault_position.later_faults)}` : "";
+  const position = report.fault_position ? ` · 録音開始から ${(report.fault_position.audio_ms / 1000).toFixed(2)} 秒${laterFaults(report.fault_position.later_faults)}${stallText(report.fault_position.fault_wait_ms)}` : "";
   const memory = report.memory ? ` · メモリ ${report.memory.load_percent}%（仮想 ${report.memory.commit_percent}%）` : "";
   const cloud = [
     report.cloud_fallback ? fallbackText(report.cloud_fallback) : null,
@@ -115,6 +117,8 @@ function slowLine(record: SlowRecord) {
   const peak = peakShort(record.peak);
   if (peak) parts.push(peak);
   if (record.retry_ms != null) parts.push(`再準備 ${seconds(record.retry_ms)}`);
+  if (record.handoff_ms != null && record.handoff_ms >= 100) parts.push(`区切りの待ち ${seconds(record.handoff_ms)}${record.stopped_during ? `（${stopDuringLabels[record.stopped_during]}${waitsText(record.stop_waits)}）` : ""}`);
+  if (record.callback_wait_ms != null && record.callback_wait_ms >= 50) parts.push(`音声受信の最長の間隔 ${seconds(record.callback_wait_ms)}`);
   if (record.punctuation_ms != null) parts.push(`句読点 ${seconds(record.punctuation_ms)}`);
   if (record.punctuation_calls?.asked) parts.push(`AIの句読点: ${callsLine(record.punctuation_calls)}`);
   const recordSteps = stepsLine(record.punctuation_steps);
@@ -123,6 +127,7 @@ function slowLine(record: SlowRecord) {
   if (record.local_ai) parts.push(`PC内のAIを使う設定${record.local_model_kind ? `（${localModelLabels[record.local_model_kind]}）` : ""}`);
   const hold = holdShort(record.memory_hold);
   if (hold) parts.push(hold);
+  if (record.draft_model_gone) parts.push("外部AIのモデルを使えない（更新が必要）");
   if (record.cloud_fallback) parts.push(fallbackText(record.cloud_fallback));
   const localUsed = localUsedLine(record.local_used);
   if (localUsed) parts.push(localUsed);
@@ -163,7 +168,7 @@ function memoryLines(latest: { memory_start?: MemoryState | null; memory_end?: M
 }
 const cloudFallbackLabels: Record<CloudError, string> = {
   no_key: "APIキー未登録", unreachable: "接続できない", timeout: "応答が遅い", unauthorized: "APIキーが無効",
-  limited: "利用上限", rejected: "要求を受け付けない", bad_response: "応答を読めない", empty: "応答が空", late: "PCの結果を先に採用",
+  limited: "利用上限", rejected: "要求を受け付けない", model_gone: "モデルを使えない", bad_response: "応答を読めない", empty: "応答が空", late: "PCの結果を先に採用",
 };
 // Points inside the send step, in the order WinHTTP passes them.
 const markLabels: Record<keyof SendMarks, string> = {
@@ -296,6 +301,23 @@ const stageLabels: Record<FailureStage, string> = {
   capture_start: "録音開始", capture_stop: "録音停止", capture_stream: "音声取得・変換",
   overlay: "録音表示", worker: "認識ワーカー", delivery: "コピー・入力",
 };
+// What recognition while speaking was doing when the stop came (from 0.3.28).
+const stopDuringLabels: Record<StopDuring, string> = {
+  part: "話の区切り", rescue: "疑わしい区切りの確実な認識し直し", guess: "録音中の仮の表示",
+};
+// How the wait after the stop divides (from 0.3.28).
+function waitsText(waits: StopWaits | null | undefined) {
+  if (!waits) return "";
+  const parts = [["区切りの認識", waits.part_ms], ["認識し直し", waits.rescue_ms], ["仮の表示", waits.guess_ms]] as const;
+  const shown = parts.filter(([, ms]) => ms > 0).map(([label, ms]) => `${label} ${seconds(ms)}`);
+  return shown.length ? `。内訳: ${shown.join("、")}` : "";
+}
+// The longest the capture thread went without audio before a gap (from 0.3.28).
+const stallText = (ms: number | null | undefined) => ms == null ? "" : ` · それまでの音声受信の最長の間隔 ${seconds(ms)}`;
+
+// Rows shown only when measured.
+const optionalRow = (key: TimingKey) => key === "retry_ms" || key === "handoff_ms";
+
 const rows: Array<[TimingKey, string]> = [
   ["capture_start_ms", "録音開始処理"], ["audio_duration_ms", "取得した音声の長さ"],
   ["stop_queue_ms", "停止要求から停止処理の開始まで"],
@@ -305,6 +327,7 @@ const rows: Array<[TimingKey, string]> = [
   ["worker_frontend_ms", "音声準備（VADなど・認識全体の内訳）"],
   ["worker_decode_ms", "文字生成（認識全体の内訳）"],
   ["retry_ms", "失敗後のやり直し（エンジンの準備し直しと再認識。上の認識の往復には含まない）"],
+  ["handoff_ms", "話しながらの認識の区切りを待った時間（停止後、残りの認識の前）"],
   ["processing_ms", "結果の処理"], ["punctuation_ms", "AIによる句読点（その設定のときのみ）"], ["polish_ms", "整形（整形モードのみ）"], ["delivery_ms", "コピー・入力処理"],
 ];
 
@@ -322,7 +345,7 @@ export function diagnosticsText(snapshot: DiagnosticsSnapshot | null): string {
   }
   if (failure) {
     lines.push("", `最後のエラー（試行 ${failure.attempt}）: ${stageLabels[failure.stage] ?? failure.stage} / ${failure.code}${failure.backend_kind ? ` / ${failure.backend_kind}` : ""}`);
-    if (failure.fault_position) lines.push(`  発生位置: 録音開始から ${(failure.fault_position.audio_ms / 1000).toFixed(2)} 秒 / 音声受信 ${failure.fault_position.callback} 回目の後 / 欠落通知 ${failure.fault_position.xruns} 回${laterFaults(failure.fault_position.later_faults)}`);
+    if (failure.fault_position) lines.push(`  発生位置: 録音開始から ${(failure.fault_position.audio_ms / 1000).toFixed(2)} 秒 / 音声受信 ${failure.fault_position.callback} 回目の後 / 欠落通知 ${failure.fault_position.xruns} 回${laterFaults(failure.fault_position.later_faults)}${stallText(failure.fault_position.fault_wait_ms)}`);
     if (failure.memory) lines.push(`  メモリ: 使用率 ${failure.memory.load_percent}% / 空き ${(failure.memory.available_mb / 1024).toFixed(1)} GB / ${commitLine(failure.memory)}`);
     if (failure.gpu) lines.push(`  GPUメモリ: ${gpuLine(failure.gpu)}`);
     if (failure.peak) lines.push(`  ${peakLine(failure.peak)}`);
@@ -365,16 +388,18 @@ export function diagnosticsText(snapshot: DiagnosticsSnapshot | null): string {
     if (latest.stream_parts != null) lines.push(`話しながらの認識: ${latest.stream_parts} 区間を先に処理${latest.stream_rescued ? `（認識し直し ${latest.stream_rescued}）` : ""}`);
     if (latest.stream_failure) lines.push(`話しながらの認識をやめた理由: ${streamFailureLabels[latest.stream_failure] ?? latest.stream_failure}`);
     if (latest.tentative_previews) lines.push(`仮の表示: ${latest.tentative_previews} 回 / 最も遅い回 ${seconds(latest.tentative_max_ms)}`);
+    if (latest.stopped_during) lines.push(`止めたとき裏で認識していたもの: ${stopDuringLabels[latest.stopped_during]}${waitsText(latest.stop_waits)}`);
+    if (latest.callback_wait_ms != null) lines.push(`音声受信の最長の間隔: ${seconds(latest.callback_wait_ms)}`);
     if (latest.punctuation) lines.push(`AIによる句読点: ${latest.punctuation === "drafted" ? "使用" : polishLabels[latest.punctuation]}`);
     if (latest.punctuation_calls?.asked) lines.push(`AIによる句読点の内訳: ${callsLine(latest.punctuation_calls)}`);
     const latestSteps = stepsLine(latest.punctuation_steps);
     if (latestSteps) lines.push(`AIによる句読点の段階: ${latestSteps}`);
     if (latest.polish) lines.push(`整形モード: ${polishLabels[latest.polish]}`);
     // The service only: the model is a name typed in the settings (review 2026-12-09, C2-10).
-    for (const draft of latest.cloud_drafts ?? []) lines.push(`外部AI ${service(draft.service)}${draft.fallback ? "（遅いため頼み直し）" : ""}: ${draft.ok ? seconds(draft.ms) : `失敗（${seconds(draft.ms)}）`}`);
+    for (const draft of latest.cloud_drafts ?? []) lines.push(`外部AI ${service(draft.service)}${draft.fallback ? "（頼み直し）" : ""}: ${draft.ok ? seconds(draft.ms) : `失敗（${draft.model_gone ? "モデルを使えない・" : ""}${seconds(draft.ms)}）`}`);
     if (latest.recognition_path && !isParakeet(latest.model)) lines.push(`処理方式: ${pathLabels[latest.recognition_path]}${latest.fallback_reason ? `（${reasonLabels[latest.fallback_reason]}）` : ""}`);
     lines.push(`停止要求から処理完了まで: ${seconds(latest.timings.stop_to_complete_ms)}`);
-    for (const [key, label] of rows) if (key !== "retry_ms" || latest.timings.retry_ms != null) lines.push(`  ${label}: ${seconds(latest.timings[key])}`);
+    for (const [key, label] of rows) if (!optionalRow(key) || latest.timings[key] != null) lines.push(`  ${label}: ${seconds(latest.timings[key])}`);
     if (latest.startup_xruns) lines.push(`開始時の音声欠落通知: ${latest.startup_xruns} 回`);
     if (latest.capture_callbacks != null) lines.push(`音声コールバック ${latest.capture_callbacks} 回 / 取得フレーム ${latest.input_frames ?? "未計測"}`);
   }
@@ -442,7 +467,8 @@ export function DiagnosticsPanel({ snapshot }: { snapshot: DiagnosticsSnapshot |
       {failure.fault_position && <p className="detail">
         発生位置: 録音開始から {(failure.fault_position.audio_ms / 1000).toFixed(2)} 秒（{failure.fault_position.callback === 0 ? "音声が届く前" : `${failure.fault_position.callback} 回目の音声受信の後`}）
         · この録音での欠落通知: {failure.fault_position.xruns} 回
-        {failure.fault_position.later_faults ? ` · その後のエラー: ${failure.fault_position.later_faults} 回（種類は最初のエラーで判断）` : ""}</p>}
+        {failure.fault_position.later_faults ? ` · その後のエラー: ${failure.fault_position.later_faults} 回（種類は最初のエラーで判断）` : ""}
+        {stallText(failure.fault_position.fault_wait_ms)}</p>}
       {failure.memory && <p className="detail">
         そのときのメモリ: 使用率 {failure.memory.load_percent}% · 空き {(failure.memory.available_mb / 1024).toFixed(1)} GB · {commitLine(failure.memory)}
         {memoryTight(failure.memory) && "（メモリ不足の可能性が高い）"}</p>}
@@ -490,6 +516,8 @@ export function DiagnosticsPanel({ snapshot }: { snapshot: DiagnosticsSnapshot |
       {latest.loudness && <p className="detail">音の大きさ: {loudnessLine(latest.loudness)}</p>}
       {latest.peak && <p className="detail">{peakLine(latest.peak)}</p>}
       {latest.tentative_previews ? <p className="detail">録音中の仮の表示: {latest.tentative_previews} 回 · 最も遅かった回 {seconds(latest.tentative_max_ms)}</p> : null}
+      {latest.stopped_during && <p className="detail">止めたとき裏で認識していたもの: {stopDuringLabels[latest.stopped_during]}{waitsText(latest.stop_waits)}（終わるまで残りの認識を待ちます）</p>}
+      {latest.callback_wait_ms != null && <p className="detail">音声受信の最長の間隔: {seconds(latest.callback_wait_ms)}（ふだんは約0.01秒。長いと録音の処理が待たされています）</p>}
       {latest.fillers_removed != null && <p className="detail">言いよどみの除去: {latest.fillers_removed} 件</p>}
       {latest.restatements_fixed != null && <p className="detail">言い直しの整理: {latest.restatements_fixed} 件 · 数字の整え: {latest.numbers_tidied ?? 0} 件</p>}
       {latest.stream_parts != null && <p className="detail">話しながらの認識: {latest.stream_parts} 区間を先に処理し、止めたあとは残りだけを処理
@@ -509,12 +537,12 @@ export function DiagnosticsPanel({ snapshot }: { snapshot: DiagnosticsSnapshot |
       {stepsLine(latest.punctuation_steps) && <p className="detail">AIによる句読点の段階: {stepsLine(latest.punctuation_steps)}</p>}
       {latest.polish && <p className="detail">整形モード: {polishLabels[latest.polish]}{latest.polish !== "drafted" && latest.polish !== "cancelled" && "（元の文を入力）"}</p>}
       {latest.cloud_drafts?.map((draft) => <p className="detail" key={`${draft.service}/${draft.model}`}>
-        外部AI · {service(draft.service)} {draft.model}{draft.fallback ? "（遅いため頼み直し）" : ""}: {draft.ok ? seconds(draft.ms) : `失敗（${seconds(draft.ms)}）`}</p>)}
+        外部AI · {service(draft.service)} {draft.model}{draft.fallback ? "（頼み直し）" : ""}: {draft.ok ? seconds(draft.ms) : `失敗（${draft.model_gone ? "モデルを使えない・" : ""}${seconds(draft.ms)}）`}</p>)}
       {latest.recognition_path && !isParakeet(latest.model) && <p className="detail">処理方式: {pathLabels[latest.recognition_path]}
         {latest.fallback_reason && `（理由: ${reasonLabels[latest.fallback_reason]}）`}</p>}
       <Help as="p" className="diagnostic-total" title={<>停止要求から処理完了まで: <strong>{seconds(latest.timings.stop_to_complete_ms)}</strong></>}>認識の内訳は重複するため、全行を足しても合計にはなりません。自動停止では停止処理の開始から測定します。取消・失敗の途中工程は未計測になる場合があります。画面描画や入力先での文字挿入完了は測定していません。</Help>
       <table><thead><tr><th scope="col">工程</th><th scope="col">時間</th></tr></thead>
-        <tbody>{rows.filter(([key]) => key !== "retry_ms" || latest.timings.retry_ms != null).map(([key, label]) => <tr key={key}><th scope="row">{label}</th><td>{seconds(latest.timings[key])}</td></tr>)}</tbody>
+        <tbody>{rows.filter(([key]) => !optionalRow(key) || latest.timings[key] != null).map(([key, label]) => <tr key={key}><th scope="row">{label}</th><td>{seconds(latest.timings[key])}</td></tr>)}</tbody>
       </table>
       {latest.startup_xruns != null && latest.startup_xruns > 0
         && <p className="detail">開始時の音声欠落通知（Xrun）: {latest.startup_xruns} 回。実際の欠落量は未確認です。</p>}

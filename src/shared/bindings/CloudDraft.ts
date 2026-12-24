@@ -6,6 +6,11 @@ export type CloudDraft = {
  */
 service: string, model: string, ms: number, ok: boolean, 
 /**
- * Asked because the chosen service was slow (see `pipeline::fallback_after`).
+ * Asked because the chosen service was slow (see `pipeline::fallback_after`) or no
+ * longer has its model.
  */
-fallback: boolean, };
+fallback: boolean, 
+/**
+ * The service no longer has the model: this version of the app is too old for it.
+ */
+model_gone: boolean, };

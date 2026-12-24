@@ -192,6 +192,35 @@ pub struct FaultPosition {
     /// records written before 2026-12-11.
     #[serde(default)]
     pub later_faults: usize,
+    /// The longest time between two audio callbacks up to the error (ms; from 0.3.28).
+    /// Longer than the capture buffer: the thread was held up and WASAPI dropped audio.
+    #[serde(default)]
+    pub fault_wait_ms: Option<u64>,
+}
+
+/// Time after the stop spent on recognition while speaking, by what it was doing. A stop
+/// during a doubtful part waits for both: the rest of the quick try and the careful one.
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct StopWaits {
+    pub part_ms: u64,
+    pub rescue_ms: u64,
+    pub guess_ms: u64,
+}
+
+/// What recognition while speaking was busy with when the recording was stopped: the
+/// recording's own last part waits for it (the engine does one thing at a time).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum StopDuring {
+    /// A part of the speech.
+    Part,
+    /// A doubtful part, recognized again the careful way.
+    Rescue,
+    /// A guess of the words being spoken, shown while recording.
+    Guess,
 }
 
 /// Which recognition path produced the text. Fixed values only.
@@ -274,6 +303,9 @@ pub struct Timings {
     pub polish_ms: Option<u64>,
     /// Waiting for the local model's punctuation (that option only).
     pub punctuation_ms: Option<u64>,
+    /// From the end of the stop to the start of recognizing the rest: time the last part
+    /// waited for recognition while speaking to finish (from 0.3.28).
+    pub handoff_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -344,6 +376,12 @@ pub struct AttemptReport {
     pub tentative_previews: Option<usize>,
     /// The slowest of those guesses.
     pub tentative_max_ms: Option<u64>,
+    /// What recognition while speaking was doing when the stop came (from 0.3.28).
+    pub stopped_during: Option<StopDuring>,
+    /// How that wait divides (from 0.3.28).
+    pub stop_waits: Option<StopWaits>,
+    /// The longest time between two audio callbacks in this recording (ms, from 0.3.28).
+    pub callback_wait_ms: Option<u64>,
     /// How loud the recording was (numbers only, never the sound): see `Loudness`.
     pub loudness: Option<Loudness>,
     /// Where the loudest moment was and how often it came near full scale: see `PeakDetail`.
@@ -534,9 +572,13 @@ pub struct CloudDraft {
     pub model: String,
     pub ms: u64,
     pub ok: bool,
-    /// Asked because the chosen service was slow (see `pipeline::fallback_after`).
+    /// Asked because the chosen service was slow (see `pipeline::fallback_after`) or no
+    /// longer has its model.
     #[serde(default)]
     pub fallback: bool,
+    /// The service no longer has the model: this version of the app is too old for it.
+    #[serde(default)]
+    pub model_gone: bool,
 }
 
 /// Per cloud model since start: how often it answered, and how fast.
@@ -667,6 +709,20 @@ pub struct SlowRecord {
     /// The local-AI punctuation was held back for low memory (from 0.3.27).
     #[serde(default)]
     pub memory_hold: Option<MemoryHold>,
+    /// An outside AI no longer had the drafting model (from 0.3.28).
+    #[serde(default)]
+    pub draft_model_gone: bool,
+    /// The wait for recognition while speaking after the stop, and what it was doing
+    /// (from 0.3.28): see `Timings::handoff_ms` and `StopDuring`.
+    #[serde(default)]
+    pub handoff_ms: Option<u64>,
+    #[serde(default)]
+    pub stopped_during: Option<StopDuring>,
+    #[serde(default)]
+    pub stop_waits: Option<StopWaits>,
+    /// The longest time between two audio callbacks (ms, from 0.3.28).
+    #[serde(default)]
+    pub callback_wait_ms: Option<u64>,
 }
 
 /// How giving Esc back before input went (review 2026-12-10, C3-02). Input still goes
@@ -1274,6 +1330,15 @@ impl DiagnosticsStore {
                         cloud_attempts: report.cloud_attempts.clone(),
                         peak: report.peak,
                         memory_hold: report.memory_hold,
+                        draft_model_gone: report
+                            .cloud_drafts
+                            .iter()
+                            .flatten()
+                            .any(|draft| draft.model_gone),
+                        handoff_ms: report.timings.handoff_ms,
+                        stopped_during: report.stopped_during,
+                        stop_waits: report.stop_waits,
+                        callback_wait_ms: report.callback_wait_ms,
                     },
                 );
             }
@@ -1381,6 +1446,9 @@ impl SessionMetrics {
                 recovery: None,
                 tentative_previews: None,
                 tentative_max_ms: None,
+                stopped_during: None,
+                stop_waits: None,
+                callback_wait_ms: None,
                 loudness: None,
                 peak: None,
                 memory_hold: None,
@@ -1405,6 +1473,19 @@ impl SessionMetrics {
     pub fn stop_requested(&mut self, at: Instant) {
         // A second press during StartingCapture must keep its original timestamp.
         self.stopped.get_or_insert(at);
+    }
+
+    /// Recognition while speaking that began at `began` has just ended: the time of it
+    /// after the stop, if the stop has come, is what the last part waited for.
+    pub fn waited_after_stop(&mut self, during: StopDuring, began: Instant) {
+        let Some(stopped) = self.stopped else { return };
+        let ms = elapsed_ms(stopped.max(began));
+        let waits = self.report.stop_waits.get_or_insert_default();
+        match during {
+            StopDuring::Part => waits.part_ms += ms,
+            StopDuring::Rescue => waits.rescue_ms += ms,
+            StopDuring::Guess => waits.guess_ms += ms,
+        }
     }
 
     pub fn capture_finished(&mut self, finish_started: Instant) {
@@ -1436,6 +1517,27 @@ impl SessionMetrics {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn only_the_time_after_the_stop_counts_and_each_wait_is_kept_apart() {
+        let mut metrics =
+            SessionMetrics::new(Uuid::new_v4(), 1, DiagnosticModel::Standard, Instant::now());
+        let now = Instant::now();
+        let Some(long_ago) = now.checked_sub(Duration::from_secs(5)) else {
+            return;
+        };
+        // Not stopped yet: nothing waits.
+        metrics.waited_after_stop(StopDuring::Part, long_ago);
+        assert_eq!(metrics.report.stop_waits, None);
+        // Stopped 2 s ago, during a part that began 5 s ago; then the careful try.
+        metrics.stop_requested(now - Duration::from_secs(2));
+        metrics.waited_after_stop(StopDuring::Part, long_ago);
+        metrics.waited_after_stop(StopDuring::Rescue, now - Duration::from_secs(1));
+        let waits = metrics.report.stop_waits.expect("waits");
+        assert!((2_000..2_900).contains(&waits.part_ms), "{waits:?}");
+        assert!((1_000..1_900).contains(&waits.rescue_ms), "{waits:?}");
+        assert_eq!(waits.guess_ms, 0);
+    }
 
     #[test]
     fn later_success_preserves_error_and_keeps_only_latest_attempt() {
@@ -1662,6 +1764,7 @@ mod tests {
                     audio_ms: 800,
                     xruns: 2,
                     later_faults: 1,
+                    fault_wait_ms: Some(64),
                 }),
                 memory: Some(memory),
                 gpu: None,
@@ -1684,6 +1787,22 @@ mod tests {
         // A cloud request that stalled: where it stopped is kept with the slow recording.
         slow.cloud_fallback = Some(crate::cloud::CloudError::Timeout);
         slow.local_used = Some(true);
+        slow.timings.handoff_ms = Some(2_150);
+        slow.stopped_during = Some(StopDuring::Rescue);
+        slow.stop_waits = Some(StopWaits {
+            part_ms: 250,
+            rescue_ms: 1_900,
+            guess_ms: 0,
+        });
+        slow.callback_wait_ms = Some(48);
+        slow.cloud_drafts = Some(vec![CloudDraft {
+            service: "openai".into(),
+            model: "a-model".into(),
+            ms: 200,
+            ok: false,
+            fallback: false,
+            model_gone: true,
+        }]);
         let mut stalled = crate::cloud::CloudTrace::default();
         stalled.model = "whisper-large-v3".into();
         stalled.send_ms = Some(3_000);
@@ -1731,6 +1850,26 @@ mod tests {
         let kept = &restarted.recent_slow[0];
         assert_eq!(kept.cloud_fallback, Some(crate::cloud::CloudError::Timeout));
         assert_eq!(kept.local_used, Some(true));
+        assert!(kept.draft_model_gone);
+        // Where the stop waited and how long the capture thread waited (2026-12-22).
+        assert_eq!(kept.handoff_ms, Some(2_150));
+        assert_eq!(kept.stopped_during, Some(StopDuring::Rescue));
+        assert_eq!(
+            kept.stop_waits,
+            Some(StopWaits {
+                part_ms: 250,
+                rescue_ms: 1_900,
+                guess_ms: 0,
+            })
+        );
+        assert_eq!(kept.callback_wait_ms, Some(48));
+        assert_eq!(
+            restarted.recent_errors[0]
+                .report
+                .fault_position
+                .and_then(|position| position.fault_wait_ms),
+            Some(64)
+        );
         // The committed memory left is kept with errors and slow recordings (2026-12-15).
         assert_eq!(restarted.recent_errors[0].report.memory, Some(memory));
         assert_eq!(
@@ -1949,6 +2088,7 @@ mod tests {
             ms,
             ok,
             fallback: false,
+            model_gone: false,
         };
         for drafts in [
             vec![

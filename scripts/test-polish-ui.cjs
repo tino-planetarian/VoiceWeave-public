@@ -74,3 +74,15 @@ test('explanations are folded behind a button and stay in the page for reading a
   assert.doesNotMatch(named, /<h2 id=/);
 });
 
+test('an outside AI shows its model without a choice', () => {
+  const cloud = { keyStatus: async () => ({ openai: true, anthropic: false }), saveKey: async () => {}, deleteKey: async () => {}, listModels: async () => [] };
+  const html = render({ value: { ...value, provider: 'openai' }, cloud });
+  assert.match(html, /使うモデル: (<!-- -->)?gpt-6-luna/);
+  assert.match(html, /接続を確認/);
+  assert.doesNotMatch(html, /claude-haiku-5-5/);
+  assert.doesNotMatch(html, /<option value="gpt-6-luna"/);
+  assert.doesNotMatch(render({ cloud }), /使うモデル: /);
+  // A dated name is the same model; a name that only begins alike is not.
+  assert.equal(panel.hasModel(['gpt-6-luna-2026-09-01'], 'gpt-6-luna'), true);
+  assert.equal(panel.hasModel(['gpt-6', 'gpt-6-lunar'], 'gpt-6-luna'), false);
+});

@@ -28,6 +28,7 @@ type Settings = {
   recognition: { preset: string; mode?: RecognitionModeValue; cloud_hints?: boolean };
   input_device: InputDevice;
   autostart: boolean;
+  check_updates?: boolean;
   dictionary: { entries: DictionaryEntry[]; glossary?: string };
   remove_fillers?: boolean;
   tidy_numbers?: boolean;
@@ -40,6 +41,7 @@ type Settings = {
   live_preview?: boolean;
 };
 type SettingsResponse = { settings: Settings; recovered: boolean };
+type UpdateStatus = { current: string; newer: string | null };
 type EngineStatus = { enabled: boolean; phase: string; active_preset: string | null; external_override: boolean; device: string | null };
 type Tab = "basic" | "dictionary" | "polish" | "setup" | "diagnostics";
 const tabs: Array<[Tab, string]> = [["basic", "基本"], ["polish", "整形"], ["dictionary", "辞書"], ["setup", "初期設定"], ["diagnostics", "診断"]];
@@ -83,6 +85,7 @@ function App() {
   const unsaved = settings !== null && saved !== null && JSON.stringify(settings) !== JSON.stringify(saved);
   const [tab, setTab] = useState<Tab>("basic");
   const [lastNotice, setLastNotice] = useState("");
+  const [update, setUpdate] = useState<UpdateStatus | null>(null);
   const [appVersion, setAppVersion] = useState<string | null>(null);
   // Which shortcut field waits for keys, and the registered pair, read by the event listener.
   const capturing = useRef<"record" | "repaste" | "polish" | "compose" | "english" | null>(null);
@@ -306,6 +309,12 @@ function App() {
     }
   }
 
+  // Read again when the option was saved: turned off, the notice goes away.
+  const checkUpdates = saved?.check_updates;
+  useEffect(() => {
+    void invoke<UpdateStatus>("update_status").then(setUpdate).catch(() => undefined);
+  }, [checkUpdates]);
+
   useEffect(() => {
     if (!saveResult) return;
     const timer = window.setTimeout(() => setSaveResult(""), 10_000);
@@ -331,6 +340,11 @@ function App() {
       });
       if (!active) { off(); return; }
       unlisten.push(off);
+      const offUpdate = await listen<UpdateStatus>("update_status", (event) => {
+        if (active) setUpdate(event.payload);
+      });
+      if (!active) { offUpdate(); return; }
+      unlisten.push(offUpdate);
       const offCapture = await listen<"record" | "repaste" | "polish" | "compose" | "english">("shortcut_captured", (event) => {
         const field = capturing.current;
         const saved = registered.current;
@@ -484,6 +498,10 @@ function App() {
       </nav>
       <div className="page">
       {notice && <p className="notice" role="status">{notice}</p>}
+      {update?.newer && <div className="notice update-notice" role="status">
+        <p>VoiceWeaveの新しい版 {update.newer} があります（今は {update.current}）。ダウンロードしたら、トレイのアイコンからVoiceWeaveを終了して、インストーラーを実行してください。設定や辞書はそのまま残ります。</p>
+        <button type="button" onClick={() => void invoke("open_download_page").catch((error) => setNotice(String(error)))}>ダウンロードページを開く</button>
+      </div>}
 
       {tab === "basic" && <div role="tabpanel" id="page-basic" aria-labelledby="tab-basic">
         {saved && captureEnabled && <RecognitionMode
@@ -774,6 +792,19 @@ function App() {
             {autostart && <p className="detail">{!autostart.supported
               ? "開発版はWindowsに登録しません（インストールした版で有効になります）"
               : autostart.registered ? "Windowsに登録済みです" : "Windowsには登録していません"}</p>}
+          </div>}
+          {settings && <div className="setup-item">
+            <h3>更新のお知らせ</h3>
+            <label>
+              <input
+                type="checkbox"
+                checked={settings.check_updates ?? true}
+                disabled={settingsBusy}
+                onChange={(event) => setSettings({ ...settings, check_updates: event.target.checked })}
+              />
+              VoiceWeaveの新しい版が出たら知らせる
+            </label>
+            <p className="detail">1日1回、公開ページ（GitHub）に最新の版の番号を問い合わせます。声や文章、設定の内容は送りません。自動で更新することはありません。</p>
           </div>}
         </section>
       </div>}

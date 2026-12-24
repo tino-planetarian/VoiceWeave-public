@@ -591,6 +591,8 @@ struct WaitKeys<'a> {
     phase: &'a Phase,
     session: &'a SessionFlags,
     failure: Option<CaptureFailure>,
+    /// What the worker is doing during this wait, noted when a stop comes.
+    busy: crate::diagnostics::StopDuring,
 }
 
 impl WaitKeys<'_> {
@@ -615,6 +617,9 @@ impl WaitKeys<'_> {
                     metrics.stop_requested(received);
                 }
                 if let Action::StopCapture(id) = self.coordinator.on_f8(target) {
+                    if let Some(metrics) = self.metrics.as_mut() {
+                        metrics.report.stopped_during.get_or_insert(self.busy);
+                    }
                     self.overlay.transcribing();
                     if self.capture.lock().expect("capture lock").stop(id).is_err() {
                         self.failure = Some(CaptureFailure {
@@ -1313,13 +1318,17 @@ async fn serve(
                                     let (dictionary, _) = text_settings(&app);
                                     let hints = crate::screen::with_hints(crate::dictionary::hints(&dictionary), &screen_read.terms);
                                     active_worker.set_topics(Vec::new());
-                                    let mut keys = WaitKeys { app: &app, coordinator: &mut coordinator, capture: &capture, overlay, metrics: &mut metrics, phase: &phase, session: &session, failure: None };
+                                    let wait_began = Instant::now();
+                                    let mut keys = WaitKeys { app: &app, coordinator: &mut coordinator, capture: &capture, overlay, metrics: &mut metrics, phase: &phase, session: &session, failure: None, busy: crate::diagnostics::StopDuring::Part };
                                     let step = wait_for_worker(
                                         active_worker.stream_step(uuid::Uuid::new_v4(), &pending, &hints, &state.context()),
                                         &mut hotkeys, &mut held, |command| keys.act(command),
                                     ).await;
                                     if keys.failed() {
                                         return;
+                                    }
+                                    if let Some(metrics) = metrics.as_mut() {
+                                        metrics.waited_after_stop(crate::diagnostics::StopDuring::Part, wait_began);
                                     }
                                     let recognized = match step {
                                         // Cancelled during the wait: nothing of it is used
@@ -1337,13 +1346,17 @@ async fn serve(
                                         // instead of giving up for the whole recording: one
                                         // doubtful part in a long recording is likely.
                                         Ok(crate::worker::StreamStep { cut: Some(cut), reject: Some(_), .. }) => {
-                                            let mut keys = WaitKeys { app: &app, coordinator: &mut coordinator, capture: &capture, overlay, metrics: &mut metrics, phase: &phase, session: &session, failure: None };
+                                            let wait_began = Instant::now();
+                                            let mut keys = WaitKeys { app: &app, coordinator: &mut coordinator, capture: &capture, overlay, metrics: &mut metrics, phase: &phase, session: &session, failure: None, busy: crate::diagnostics::StopDuring::Rescue };
                                             let rescued = wait_for_worker(
                                                 active_worker.transcribe_with_hints(uuid::Uuid::new_v4(), &pending[..cut], &hints, &state.context()),
                                                 &mut hotkeys, &mut held, |command| keys.act(command),
                                             ).await;
                                             if keys.failed() {
                                                 return;
+                                            }
+                                            if let Some(metrics) = metrics.as_mut() {
+                                                metrics.waited_after_stop(crate::diagnostics::StopDuring::Rescue, wait_began);
                                             }
                                             match rescued
                                             {
@@ -1398,13 +1411,17 @@ async fn serve(
                                 let hints = crate::screen::with_hints(crate::dictionary::hints(&dictionary), &screen_read.terms);
                                 active_worker.set_topics(Vec::new());
                                 let started = Instant::now();
-                                let mut keys = WaitKeys { app: &app, coordinator: &mut coordinator, capture: &capture, overlay, metrics: &mut metrics, phase: &phase, session: &session, failure: None };
+                                let wait_began = Instant::now();
+                                let mut keys = WaitKeys { app: &app, coordinator: &mut coordinator, capture: &capture, overlay, metrics: &mut metrics, phase: &phase, session: &session, failure: None, busy: crate::diagnostics::StopDuring::Guess };
                                 let guess = wait_for_worker(
                                     active_worker.transcribe_with_hints(uuid::Uuid::new_v4(), &pending[start..], &hints, &state.context()),
                                     &mut hotkeys, &mut held, |command| keys.act(command),
                                 ).await;
                                 if keys.failed() {
                                     return;
+                                }
+                                if let Some(metrics) = metrics.as_mut() {
+                                    metrics.waited_after_stop(crate::diagnostics::StopDuring::Guess, wait_began);
                                 }
                                 let took = started.elapsed();
                                 next_guess = Instant::now() + Duration::from_secs(if slow_model { 2 } else { 1 });
@@ -1501,6 +1518,8 @@ mod tests {
                 fault_position: at_ms.map(|ms| (0, ms, 1)),
                 first_fault: first,
                 later_faults: 0,
+                longest_wait_ms: 0,
+                fault_wait_ms: None,
                 timings: crate::audio::CaptureStopTimings {
                     began: std::time::Instant::now(),
                     stream_stop_ms: 0,
@@ -1767,6 +1786,40 @@ mod tests {
             let (draft, reports) = race(fake(1_000, true, 20), true);
             assert_eq!(draft.result.unwrap(), "haikuの文");
             assert!(reports.iter().any(|report| report.fallback && report.ok));
+        }
+
+        /// The chosen service answers at once that its model is gone; the other writes.
+        fn gone(backup_ok: bool) -> impl Fn(Provider, String) -> Timed + Send + Sync + 'static {
+            move |provider, model| Timed {
+                provider,
+                result: match provider {
+                    Provider::Anthropic if backup_ok => Ok(format!("{model}の文")),
+                    Provider::Anthropic => Err(CloudError::Unreachable),
+                    _ => Err(CloudError::ModelGone),
+                },
+                model,
+                seconds: 0.0,
+            }
+        }
+
+        #[test]
+        fn a_model_that_is_gone_lets_the_backup_write_or_says_so() {
+            let (draft, reports) = race(gone(true), true);
+            assert_eq!(draft.result.unwrap(), "haikuの文");
+            assert!(reports.iter().any(|report| report.model_gone));
+            assert!(reports.iter().any(|report| report.fallback && report.ok));
+            // The backup failed too, or there is none: the user hears about the model.
+            for backup in [true, false] {
+                let (draft, _) = race(gone(false), backup);
+                assert_eq!(draft.result, Err(CloudError::ModelGone));
+            }
+        }
+
+        #[test]
+        fn other_quick_errors_do_not_send_the_text_to_the_other_service() {
+            let (draft, reports) = race(fake(10, false, 10), true);
+            assert_eq!(draft.result, Err(CloudError::Rejected));
+            assert_eq!(reports.len(), 1);
         }
 
         #[test]

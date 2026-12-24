@@ -26,7 +26,7 @@ const settings = {
   remove_fillers: true, tidy_numbers: true, fix_restatements: true,
   polish: {
     enabled: scene === "polish", shortcut: "F9", model: "qwen2.5:7b", endpoint: "http://127.0.0.1:11434",
-    append_original: true, provider: "local", openai_model: "gpt-6-luna", anthropic_model: "claude-haiku-5-5",
+    append_original: true, provider: params.get("provider") ?? "local",
     profile: "", fallback: true, compose_enabled: true, compose_shortcut: "Shift+F9", compose_clipboard: false,
   },
   punctuation: { mode: "rules", model: "gemma3:4b", auto_rules_when_low_memory: true },
@@ -34,8 +34,8 @@ const settings = {
 };
 
 const replies: Record<string, unknown> = {
-  "plugin:app|version": "0.3.27",
-  probe_worker: { version: "0.3.27" },
+  "plugin:app|version": "0.3.28",
+  probe_worker: { version: "0.3.28" },
   get_settings: { settings, recovered: false },
   hotkey_status: { record: true, repaste: true, polish: scene === "polish", compose: scene === "polish", english: false },
   development_build: false, input_probe_enabled: false, capture_probe_enabled: true,
@@ -47,6 +47,7 @@ const replies: Record<string, unknown> = {
     { preset: "accurate", files_present: false, location: null },
     { preset: "parakeet-ja", files_present: false, location: null },
   ],
+  update_status: { current: "0.3.28", newer: params.get("newer") },
   autostart_status: { supported: true, registered: false },
   list_input_devices: [{ id: "mic", name: "マイク (USB Audio Device)", is_default: true }],
   model_setup_status: { installing: false },

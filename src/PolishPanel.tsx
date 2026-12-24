@@ -10,8 +10,6 @@ export type PolishSettings = {
   append_original: boolean;
   /// "local" (Ollama on this PC), "openai", "anthropic", or "compare" (both cloud services).
   provider?: string;
-  openai_model?: string;
-  anthropic_model?: string;
   /// What the speaker usually talks about, for the drafting model.
   profile?: string;
   /// Ask the other cloud service when the chosen one is slow (first answer is used).
@@ -54,23 +52,25 @@ type Props = {
 
 type ModelList = { state: "idle" } | { state: "checking" } | { state: "ok"; models: string[] } | { state: "error"; message: string };
 
-const services: Record<CloudProvider, { name: string; model: "openai_model" | "anthropic_model"; fallback: string; hint: string }> = {
-  openai: { name: "OpenAI（GPT-6 Luna など）", model: "openai_model", fallback: "gpt-6-luna", hint: "sk-" },
-  anthropic: { name: "Anthropic（Claude Haiku 5.5 など）", model: "anthropic_model", fallback: "claude-haiku-5-5", hint: "sk-ant-" },
+/// The models tried for this app; the same names as in src-tauri/src/cloud.rs (a Rust test
+/// compares them). Shown, not chosen (user decision, 2026-12-21).
+const services: Record<CloudProvider, { name: string; model: string; hint: string }> = {
+  openai: { name: "OpenAI", model: "gpt-6-luna", hint: "sk-" },
+  anthropic: { name: "Anthropic（Claude）", model: "claude-haiku-5-5", hint: "sk-ant-" },
 };
 
-/// One cloud service: its API key (saved, never shown) and the model to use.
-function CloudService({ provider, value, disabled, cloud, saved, onSaved, onChange }: {
-  provider: CloudProvider; value: PolishSettings; disabled: boolean; cloud: CloudApi; saved: boolean;
-  onSaved: () => void; onChange: (value: PolishSettings) => void;
+/// Whether the account's list has the model, under its name or a dated one.
+export const hasModel = (models: string[], model: string) =>
+  models.some((name) => name === model || name.startsWith(`${model}-`));
+
+/// One cloud service: its API key (saved, never shown) and a check of the connection.
+function CloudService({ provider, disabled, cloud, saved, onSaved }: {
+  provider: CloudProvider; disabled: boolean; cloud: CloudApi; saved: boolean; onSaved: () => void;
 }) {
   const service = services[provider];
   const [key, setKey] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const [list, setList] = useState<ModelList>({ state: "idle" });
-  const model = value[service.model] ?? service.fallback;
-  const known = list.state === "ok" ? list.models : [];
-  const choices = known.includes(model) ? known : [model, ...known];
   const check = () => {
     setList({ state: "checking" });
     cloud.listModels(provider)
@@ -95,16 +95,15 @@ function CloudService({ provider, value, disabled, cloud, saved, onSaved, onChan
       }}>削除</button>}
     </div>
     {message && <p className="detail" role="status">{message}</p>}
+    <p className="detail">使うモデル: {service.model}（VoiceWeaveで確認済み。新しいモデルには、VoiceWeaveの更新で切り替わります）</p>
     <div className="alias-row">
-      <select aria-label={`${service.name}で使うモデル`} value={model} disabled={disabled}
-        onChange={(event) => onChange({ ...value, [service.model]: event.target.value })}>
-        {choices.map((name) => <option key={name} value={name}>{name}</option>)}
-      </select>
       <button type="button" disabled={disabled || !saved || list.state === "checking"} onClick={check}>
         {list.state === "checking" ? "確認中…" : "接続を確認"}
       </button>
     </div>
-    {list.state === "ok" && <p className="detail" role="status">接続できました。使えるモデル: {list.models.length} 個（一覧から選べます）</p>}
+    {list.state === "ok" && (hasModel(list.models, service.model)
+      ? <p className="detail" role="status">接続できました。このまま使えます</p>
+      : <p className="field-error" role="status">接続できましたが、このAPIキーで使えるモデルの中に {service.model} が見つかりません。VoiceWeaveを新しい版に更新するか、APIキーの権限を確認してください</p>)}
     {list.state === "error" && <p className="field-error" role="status">{list.message}</p>}
   </div>;
 }
@@ -181,8 +180,8 @@ export function PolishPanel({ value, disabled, clash, registered, onChange, onCa
       {(provider === "openai" || provider === "anthropic") && <Help title={<label>
         <input type="checkbox" checked={value.fallback ?? true} disabled={off}
           onChange={(event) => onChange({ ...value, fallback: event.target.checked })} />
-        応答が遅いときは、もう一方のAIにも頼み、先に届いた方を使う
-      </label>}>選んだAIが一定時間（短い文で6秒、長い文ほど長く、最大20秒）答えないときだけ、もう一方のAIにも同じ文章を送ります（キーを保存している場合）。もう一方が書いたときは画面でお知らせします。</Help>}
+        応答が遅いときやモデルを使えないときは、もう一方のAIにも頼む
+      </label>}>選んだAIが一定時間（短い文で6秒、長い文ほど長く、最大20秒）答えないときと、選んだAIのモデルが提供終了などで使えないときだけ、もう一方のAIにも同じ文章を送ります（キーを保存している場合）。もう一方が書いたときは画面でお知らせします。</Help>}
       {(provider === "openai" || provider === "anthropic") && (value.fallback ?? true) && <p className="detail">その回は料金が2回分かかることがあります。</p>}
     </div>
 
@@ -205,8 +204,8 @@ export function PolishPanel({ value, disabled, clash, registered, onChange, onCa
 
     {provider !== "local" && cloud && (["openai", "anthropic"] as const)
       .filter((service) => provider === "compare" || provider === service)
-      .map((service) => <CloudService key={service} provider={service} value={value} disabled={off}
-        cloud={cloud} saved={keys[service]} onSaved={refreshKeys} onChange={onChange} />)}
+      .map((service) => <CloudService key={service} provider={service} disabled={off}
+        cloud={cloud} saved={keys[service]} onSaved={refreshKeys} />)}
 
     <div className="setup-item">
       <Help as="h3" title="話し手の分野">よく話す分野や、よく使う種類の言葉を書いておくと、整形のAIが専門用語を正しい字で書きやすくなります（例: 「衝」）。辞書の「使う場面」とあわせて、整形のたびにAIへ伝えます。</Help>
