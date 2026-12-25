@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use voiceweave_lib::worker::Worker;
+use voiceweave_lib::recognizer::worker::Worker;
 
 #[tokio::main]
 async fn main() {

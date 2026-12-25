@@ -1,12 +1,14 @@
+use crate::clock::unix_now;
+use crate::text::dictionary::DictionaryEntry;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct Settings {
     pub schema_version: u32,
     pub revision: u64,
@@ -14,7 +16,7 @@ pub struct Settings {
     pub recognition: RecognitionSettings,
     pub input_device: InputDevice,
     pub autostart: bool,
-    /// Ask GitHub once a day whether a newer version was published (src/update.rs).
+    /// Ask GitHub once a day whether a newer version was published (`update`).
     /// Files written before the option read as on (user decision, 2026-12-21).
     #[serde(default = "enabled")]
     pub check_updates: bool,
@@ -56,12 +58,14 @@ pub struct Settings {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct PunctuationSettings {
     /// "rules" (built-in, default) or "local_ai" (Ollama; marks only, checked).
+    #[cfg_attr(test, ts(type = "\"rules\" | \"local_ai\""))]
     pub mode: String,
     pub model: String,
     /// While the PC is short of memory, punctuate with the rules and take the model off
-    /// (src/memory_gate.rs). Files written before the option read as on.
+    /// (`memory::gate`). Files written before the option read as on.
     #[serde(default = "enabled")]
     pub auto_rules_when_low_memory: bool,
 }
@@ -78,6 +82,7 @@ impl Default for PunctuationSettings {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct PolishSettings {
     pub enabled: bool,
     pub shortcut: String,
@@ -89,6 +94,10 @@ pub struct PolishSettings {
     /// Which model writes the draft: "local" (Ollama on this PC), "openai", "anthropic",
     /// or "compare" (both cloud services at once, both drafts pasted, for testing).
     #[serde(default = "local_provider")]
+    #[cfg_attr(
+        test,
+        ts(type = "\"local\" | \"openai\" | \"anthropic\" | \"compare\"")
+    )]
     pub provider: String,
     /// What the speaker usually talks about, given to the drafting model so that terms of
     /// their field are written correctly (for example 計上 in accounting).
@@ -131,7 +140,7 @@ impl Default for PolishSettings {
             enabled: false,
             shortcut: DEFAULT_POLISH_SHORTCUT.into(),
             model: crate::polish::DEFAULT_MODEL.into(),
-            endpoint: crate::polish::DEFAULT_ENDPOINT.into(),
+            endpoint: crate::ollama::DEFAULT_ENDPOINT.into(),
             append_original: true,
             provider: local_provider(),
             profile: default_profile(),
@@ -148,6 +157,7 @@ fn enabled() -> bool {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct Shortcuts {
     pub record: String,
     pub repaste: String,
@@ -160,16 +170,18 @@ pub struct Shortcuts {
 }
 
 fn default_english_shortcut() -> String {
-    crate::shortcut::DEFAULT_ENGLISH.into()
+    crate::desktop::shortcut::DEFAULT_ENGLISH.into()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct RecognitionSettings {
     pub preset: String,
     /// Where speech is recognized: "local" (this PC, the default; nothing leaves it) or
     /// "cloud" (the recording is sent to Groq; for PCs without a usable GPU). A main
     /// switch chosen once per PC, not per recording.
     #[serde(default = "local_mode")]
+    #[cfg_attr(test, ts(type = "\"local\" | \"cloud\""))]
     pub mode: String,
     /// Cloud recognition only: also send the dictionary's words and the registered words
     /// found on screen to Groq as hints (they can include names that were not spoken).
@@ -183,6 +195,7 @@ fn local_mode() -> String {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 #[serde(tag = "kind")]
 pub enum InputDevice {
     #[serde(rename = "system_default")]
@@ -192,10 +205,11 @@ pub enum InputDevice {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct DictionarySettings {
     pub entries: Vec<DictionaryEntry>,
     /// Terms of the user's fields (accounting, law …), one text the user edits.
-    #[serde(default = "crate::glossary::default_text")]
+    #[serde(default = "crate::text::glossary::default_text")]
     pub glossary: String,
 }
 
@@ -203,26 +217,9 @@ impl Default for DictionarySettings {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
-            glossary: crate::glossary::default_text(),
+            glossary: crate::text::glossary::default_text(),
         }
     }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct DictionaryEntry {
-    pub id: String,
-    pub term: String,
-    pub aliases: Vec<String>,
-    pub enabled: bool,
-    /// When this term is the right one (for example "売上や費用を帳簿に記録すること"),
-    /// for the drafting model; empty when not needed.
-    #[serde(default)]
-    pub note: String,
-    /// Shown to the recognizer as a hint before it listens. Off for terms it would
-    /// otherwise write where they were never said (an unusual title) or confuse with a
-    /// common word ("Claude" for "クラウド"); aliases and the note still apply.
-    #[serde(default = "enabled")]
-    pub hint: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -411,7 +408,7 @@ impl Settings {
                 "整形のAIに伝える「話し手の分野」は300文字までです".into(),
             ));
         }
-        if self.dictionary.glossary.chars().count() > crate::glossary::MAX_CHARS {
+        if self.dictionary.glossary.chars().count() > crate::text::glossary::MAX_CHARS {
             return Err(SettingsError::Invalid(
                 "分野の用語集は4000文字までです".into(),
             ));
@@ -431,11 +428,11 @@ impl Settings {
                 "整形に使うAIの設定が正しくありません".into(),
             ));
         }
-        if crate::polish::loopback_endpoint(&polish.endpoint)
-            .is_err_and(|error| error == crate::polish::PolishError::NotLocal)
+        if crate::ollama::loopback_endpoint(&polish.endpoint)
+            .is_err_and(|error| error == crate::ollama::OllamaError::NotLocal)
         {
             return Err(SettingsError::Invalid(
-                crate::polish::PolishError::NotLocal.status().into(),
+                crate::ollama::OllamaError::NotLocal.status().into(),
             ));
         }
         if !matches!(self.punctuation.mode.as_str(), "rules" | "local_ai")
@@ -457,7 +454,7 @@ impl Settings {
                 "作文のショートカットが空です".into(),
             ));
         }
-        if let Some(alias) = crate::dictionary::conflicting_alias(&self.dictionary.entries) {
+        if let Some(alias) = crate::text::dictionary::conflicting_alias(&self.dictionary.entries) {
             return Err(SettingsError::Invalid(format!(
                 "「{alias}」が別々の語の別表記として登録されています"
             )));
@@ -543,10 +540,7 @@ pub fn save(
 }
 
 fn corrupted_backup_path(path: &Path) -> PathBuf {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0);
+    let stamp = unix_now();
     path.with_extension(format!("corrupt-{stamp}.json"))
 }
 

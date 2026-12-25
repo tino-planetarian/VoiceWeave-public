@@ -1,7 +1,7 @@
 //! Starts a real worker, then exits abruptly without any cleanup (no drop, no
 //! shutdown), like a crash. The job object should end the worker with this process.
 use std::path::PathBuf;
-use voiceweave_lib::worker::Worker;
+use voiceweave_lib::recognizer::worker::Worker;
 
 #[tokio::main]
 async fn main() {

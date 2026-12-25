@@ -1,6 +1,6 @@
 use std::{fs, path::PathBuf};
 use uuid::Uuid;
-use voiceweave_lib::worker::{Worker, WorkerError};
+use voiceweave_lib::recognizer::worker::{Worker, WorkerError};
 
 #[tokio::main]
 async fn main() {

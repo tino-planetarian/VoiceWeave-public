@@ -1,7 +1,7 @@
 use cpal::traits::HostTrait;
 use std::thread;
 use std::time::{Duration, Instant};
-use voiceweave_lib::audio::{AudioCapture, AudioError};
+use voiceweave_lib::audio::capture::{AudioCapture, AudioError};
 
 fn main() {
     let index = std::env::args()

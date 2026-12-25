@@ -16,8 +16,10 @@ export const modelName = (preset: string) => presets[preset]?.model_name;
 export const modelSize = (preset: string) => presets[preset]?.size;
 
 /** The engine that runs the model ("whisper", "nemo_ctc"…); "whisper" when unknown, as on
- * the Rust side (models.rs: a development model is Whisper). */
+ * the Rust side (recognizer/models.rs: a development model is Whisper). */
 export const presetEngine = (preset: string) => presets[preset]?.engine ?? "whisper";
 
 /** Models on trial. */
 export const trialPresets = () => Object.keys(presets).filter((preset) => presets[preset].trial);
+
+export const isTrialPreset = (preset: string) => presets[preset]?.trial ?? false;

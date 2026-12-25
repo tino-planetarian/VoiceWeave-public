@@ -1,6 +1,6 @@
 //! Times the punctuation pass on synthetic long unpunctuated text. No speech involved.
 use std::time::Instant;
-use voiceweave_lib::postprocess::punctuate;
+use voiceweave_lib::text::postprocess::punctuate;
 
 fn main() {
     let sentence = "明日の午後に新しい企画の打ち合わせがありますので資料は事前に共有しておきますから確認をお願いしますそれから会議室の予約も忘れずに入れておいてください";

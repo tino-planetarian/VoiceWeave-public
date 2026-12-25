@@ -19,12 +19,10 @@ datas += collect_data_files('voiceweave_worker', includes=['*.json'])
 hiddenimports += [
     'voiceweave_worker.cuda_install',
     'voiceweave_worker.model_install',
-    'voiceweave_worker.short_window',
-    'voiceweave_worker.streaming',
+    'voiceweave_worker.server',
+    'voiceweave_worker.engines.whisper',
+    'voiceweave_worker.engines.parakeet',
     'voiceweave_worker.resident',
-    'voiceweave_worker.sherpa_engine',
-    'voiceweave_worker.topics',
-    'voiceweave_worker.echo',
     'huggingface_hub',
 ]
 

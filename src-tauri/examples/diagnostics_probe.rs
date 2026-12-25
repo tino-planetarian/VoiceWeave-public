@@ -1,7 +1,7 @@
 //! Synthetic process-boundary test. No microphone, real weights, or user text.
 use std::path::PathBuf;
 use uuid::Uuid;
-use voiceweave_lib::worker::Worker;
+use voiceweave_lib::recognizer::worker::Worker;
 
 struct Fixture(PathBuf);
 impl Drop for Fixture {

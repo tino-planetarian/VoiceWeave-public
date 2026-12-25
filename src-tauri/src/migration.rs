@@ -16,7 +16,7 @@ pub enum Moved {
     /// Nothing under the old name.
     NothingToMove,
     /// Everything under the old name is now under the new one.
-    Moved,
+    All,
     /// Some items stayed: already present under the new name, or still in use (for
     /// example by WebView helper processes of an old instance that is shutting down).
     Partial,
@@ -43,7 +43,7 @@ pub fn move_folder(old: &Path, new: &Path) -> Moved {
         return Moved::NothingToMove;
     }
     if !new.exists() && rename_with_retry(old, new) {
-        return Moved::Moved;
+        return Moved::All;
     }
     if std::fs::create_dir_all(new).is_err() {
         return Moved::Partial;
@@ -62,7 +62,7 @@ pub fn move_folder(old: &Path, new: &Path) -> Moved {
         Moved::Partial
     } else {
         let _ = std::fs::remove_dir(old);
-        Moved::Moved
+        Moved::All
     }
 }
 
@@ -101,7 +101,7 @@ mod tests {
         assert_eq!(move_folder(&old, &new), Moved::NothingToMove);
         std::fs::create_dir_all(old.join("models")).unwrap();
         std::fs::write(old.join("settings.json"), b"{}").unwrap();
-        assert_eq!(move_folder(&old, &new), Moved::Moved);
+        assert_eq!(move_folder(&old, &new), Moved::All);
         assert!(!old.exists());
         assert_eq!(std::fs::read(new.join("settings.json")).unwrap(), b"{}");
         assert!(new.join("models").is_dir());

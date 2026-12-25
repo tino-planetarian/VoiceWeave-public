@@ -6,7 +6,7 @@ export type CloudDraft = {
  */
 service: string, model: string, ms: number, ok: boolean, 
 /**
- * Asked because the chosen service was slow (see `pipeline::fallback_after`) or no
+ * Asked because the chosen service was slow (see `pipeline/draft.rs`) or no
  * longer has its model.
  */
 fallback: boolean, 

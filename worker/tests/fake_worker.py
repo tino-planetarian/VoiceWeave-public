@@ -29,25 +29,81 @@ def read_request() -> dict:
     return header
 
 
-def serve_pipeline(hold: str | None) -> None:
-    """A recognizer for the pipeline's tests (Rust): every recording longer than the
-    one-second readiness check reads as the same fixed words. A preparation waits while
-    the file `hold` exists (a slow model load)."""
+def wait_while(path: str) -> None:
+    while os.path.exists(path):
+        time.sleep(0.01)
+
+
+def next_answer(folder: str, kind: str) -> dict:
+    """The next scripted answer to a request of this kind, taken from the test's folder
+    (so a restarted recognizer goes on with the script); empty when there is none."""
+    answers = os.path.join(folder, "answers")
+    names = sorted(name for name in os.listdir(answers)
+                   if name.startswith(f"{kind}-") and not name.endswith(".tmp"))
+    if not names:
+        return {}
+    path = os.path.join(answers, names[0])
+    with open(path, encoding="utf-8") as file:
+        answer = json.load(file)
+    os.remove(path)
+    return answer
+
+
+def note_request(folder: str, request: dict) -> None:
+    """What the test can check afterwards: the request without its audio."""
+    kept = {
+        "kind": request["kind"],
+        "samples": request.get("sample_count"),
+        "hints": request.get("dictionary_hints"),
+        "context": request.get("context"),
+        "topics": request.get("topics"),
+        "language": request.get("language"),
+        "device": request.get("device"),
+    }
+    with open(os.path.join(folder, "requests"), "a", encoding="utf-8") as file:
+        file.write(json.dumps(kept, ensure_ascii=False) + "\n")
+
+
+def serve_pipeline(folder: str) -> None:
+    """A recognizer for the pipeline's tests (Rust). Every recording reads as the same
+    fixed words, and no part is ready while speaking, unless the test wrote an answer:
+    a file `answers/<kind>-<number>` with the reply's fields, or
+    - `"error": "CODE"` for a refused request, `"exit": true` for a crash,
+    - `"hold": true` to keep the answer back while the file `hold_answer` exists.
+    A preparation waits while the file `hold_prepare` exists (a slow model load); the
+    recording right after it is the app's readiness check, which hears nothing.
+    The file `recognizer` holds its process id."""
+    with open(os.path.join(folder, "recognizer"), "w", encoding="utf-8") as file:
+        file.write(str(os.getpid()))
+    checking = False
     while True:
         request = read_request()
         kind = request["kind"]
-        if kind in ("prepare", "prepare_english"):
-            while hold and os.path.exists(hold):
-                time.sleep(0.01)
-            send("ready", request["request_id"], device="cpu")
-        elif kind == "transcribe":
-            text = FIXED_TEXT if request["sample_count"] > 16_000 else ""
-            send("result", request["request_id"], session_id=request["session_id"], raw_text=text)
-        elif kind == "stream_step":
-            send("stream_result", request["request_id"], session_id=request["session_id"])
-        elif kind == "shutdown":
-            send("bye", request["request_id"])
+        request_id = request["request_id"]
+        if kind == "shutdown":
+            send("bye", request_id)
             return
+        if kind == "transcribe" and checking:
+            checking = False
+            send("result", request_id, session_id=request["session_id"], raw_text="")
+            continue
+        note_request(folder, request)
+        answer = next_answer(folder, kind)
+        if answer.pop("hold", False):
+            wait_while(os.path.join(folder, "hold_answer"))
+        if answer.pop("exit", False):
+            raise SystemExit(5)
+        if "error" in answer:
+            send("error", request_id, code=answer["error"])
+        elif kind in ("prepare", "prepare_english"):
+            wait_while(os.path.join(folder, "hold_prepare"))
+            checking = checking or kind == "prepare"
+            send("ready", request_id, device=request.get("device", "cpu"))
+        elif kind == "transcribe":
+            text = answer.pop("text", FIXED_TEXT)
+            send("result", request_id, session_id=request["session_id"], raw_text=text, **answer)
+        elif kind == "stream_step":
+            send("stream_result", request_id, session_id=request["session_id"], **answer)
         else:
             raise SystemExit(4)
 
@@ -67,7 +123,7 @@ def main() -> None:
     if scenario == "eof":
         return
     if scenario == "pipeline":
-        serve_pipeline(sys.argv[2] if len(sys.argv) > 2 else None)
+        serve_pipeline(sys.argv[2])
         return
     request = read_request()
     if scenario in ("transcribe_eof", "transcribe_recover", "transcribe_measured"):

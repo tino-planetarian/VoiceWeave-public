@@ -1,7 +1,7 @@
 //! Records the evaluation sentences (scripts/eval/asr_eval_ja.tsv) in the user's own voice
 //! for scripts/eval/eval-asr.py, through the same capture path as the app.
 //!
-//! Usage: cargo run --features experimental-audio --example record_eval -- OUT_DIR CONDITION
+//! Usage: cargo run --example record_eval -- OUT_DIR CONDITION
 //!   CONDITION: "normal" (read naturally) or "nopause" (fast, without pausing).
 //! For each sentence: Enter starts recording, Enter stops; then Enter keeps it or "r"
 //! records it again, "s" skips it. Files are OUT_DIR/<condition>_<id>.wav (16 kHz mono).
@@ -10,7 +10,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use uuid::Uuid;
-use voiceweave_lib::recording::{CaptureEvent, CaptureService};
+use voiceweave_lib::audio::recording::{CaptureEvent, CaptureService};
 
 fn write_wav(path: &Path, samples: &[f32]) -> std::io::Result<()> {
     let data: Vec<u8> = samples

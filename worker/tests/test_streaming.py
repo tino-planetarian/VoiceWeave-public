@@ -1,7 +1,8 @@
 """Decisions of recognition while speaking, with the recognizer replaced by stand-ins."""
 import numpy as np
 
-from voiceweave_worker import short_window, streaming
+from voiceweave_worker import streaming
+from voiceweave_worker.engines import whisper
 
 
 def test_too_little_audio_never_reaches_the_detector(monkeypatch):
@@ -35,13 +36,10 @@ def test_a_pause_still_in_progress_is_not_used(monkeypatch):
 
 
 def test_silent_parts_are_empty_and_untrusted_parts_are_rejected(monkeypatch):
-    audio = np.zeros(16_000 * 5, dtype=np.float32)
-    monkeypatch.setattr(streaming, "find_cut", lambda *_a, **_k: 16_000 * 4)
-    monkeypatch.setattr(short_window, "transcribe_short_window", lambda *_a, **_k: (None, {"reject": "no_speech"}))
-    assert streaming.stream_step(None, audio, prompt=None) == (16_000 * 4, "", None)
-    monkeypatch.setattr(short_window, "transcribe_short_window", lambda *_a, **_k: (None, {"reject": "repeat"}))
-    assert streaming.stream_step(None, audio, prompt=None) == (16_000 * 4, "", "repeat")
-    monkeypatch.setattr(short_window, "transcribe_short_window", lambda *_a, **_k: (" 前半です。", {}))
-    assert streaming.stream_step(None, audio, prompt="文脈") == (16_000 * 4, "前半です。", None)
-    monkeypatch.setattr(streaming, "find_cut", lambda *_a, **_k: None)
-    assert streaming.stream_step(None, audio, prompt=None) == (None, "", None)
+    def answer(*result):
+        monkeypatch.setattr(whisper, "transcribe_short_window", lambda *_a, **_k: result)
+        return whisper.recognize_part(None, np.zeros(16_000 * 4, dtype=np.float32), "文脈")
+
+    assert answer(None, {"reject": "no_speech"}) == ("", None)
+    assert answer(None, {"reject": "repeat"}) == ("", "repeat")
+    assert answer(" 前半です。", {}) == ("前半です。", None)

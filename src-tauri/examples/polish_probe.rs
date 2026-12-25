@@ -2,9 +2,8 @@
 //! the draft and timing. Usage: cargo run --example polish_probe [model]
 //! Needs Ollama running on 127.0.0.1:11434. No personal text is used.
 use std::time::Instant;
-use voiceweave_lib::polish::{
-    compose, polish, warm_up, DEFAULT_ENDPOINT, DEFAULT_MODEL, POLISH_TIMEOUT,
-};
+use voiceweave_lib::ollama::{warm_up, DEFAULT_ENDPOINT};
+use voiceweave_lib::polish::{compose, polish, DEFAULT_MODEL, POLISH_TIMEOUT};
 
 fn main() {
     let model = std::env::args()

@@ -4,10 +4,9 @@ Usage: python scripts/eval/punct-long.py --exe <punctuation_eval.exe> [--model a
        [--set dev|test|casual|casual-test|all] [--budget-ms 2500] [--out result.json]
 
 --model picks the method (review 2026-12-14, C4-11):
-  app:<model>    what the app does (polish::punctuate_with_model once after the recording,
+  app:<model>    what the app does (punctuation::punctuate once after the recording,
                  within the app's time limit unless --budget-ms is given)
   judge:<model>  rules, then only the sentence-end judging (2026-12-13 trial)
-  <model>        the per-stretch AI of 0.3.23 and before (60 s limit; not the app any more)
 Times: ai_ms/rec and ai_ms/max are per recording (what the user waits for); ai_ms/call
 divides by the stretches asked. ai counts used/asked stretches, late the ones the time
 limit cut.

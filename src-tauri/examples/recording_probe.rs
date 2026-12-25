@@ -1,7 +1,7 @@
 use std::thread;
 use std::time::Duration;
 use uuid::Uuid;
-use voiceweave_lib::recording::{CaptureEvent, CaptureService, CaptureStopReason};
+use voiceweave_lib::audio::recording::{CaptureEvent, CaptureService, CaptureStopReason};
 
 fn main() {
     let limit_seconds = std::env::args().skip(1).find_map(|argument| {

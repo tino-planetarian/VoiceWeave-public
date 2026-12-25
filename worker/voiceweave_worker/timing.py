@@ -4,6 +4,10 @@ from __future__ import annotations
 import time
 
 
+def milliseconds_since(started: float) -> int:
+    return round((time.perf_counter() - started) * 1000)
+
+
 def transcribe_measured(model, audio, *, beam_size: int, initial_prompt: str | None):
     started = time.perf_counter()
     segments, info = model.transcribe(

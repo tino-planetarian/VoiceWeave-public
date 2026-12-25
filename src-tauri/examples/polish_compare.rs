@@ -38,7 +38,9 @@ fn main() {
         notes: Vec::new(),
         screen: Vec::new(),
         screen_text: String::new(),
-        glossary: voiceweave_lib::glossary::terms(voiceweave_lib::glossary::DEFAULT_TEXT),
+        glossary: voiceweave_lib::text::glossary::terms(
+            voiceweave_lib::text::glossary::DEFAULT_TEXT,
+        ),
         ..Context::default()
     };
     let stdin = std::io::stdin();

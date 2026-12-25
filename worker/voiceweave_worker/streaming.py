@@ -2,8 +2,9 @@
 
 The app sends the audio recorded since the last cut. If it holds a finished pause after
 enough speech, the part up to the middle of that pause is recognized now, so that at
-stop only the remainder is left. Nothing here is delivered on its own: the app joins
-the parts and, on any doubt, recognizes the whole recording the usual way instead.
+stop only the remainder is left. Nothing is delivered on its own: the app joins the
+parts and, on any doubt, recognizes the whole recording the usual way instead. Where to cut
+is decided here, by the pauses; the part itself is recognized by the engine (`engines`).
 """
 from __future__ import annotations
 
@@ -40,31 +41,3 @@ def find_cut(audio, *, min_chunk: float = MIN_CHUNK_SECONDS, min_gap: float = MI
         if middle >= int(min_chunk * SAMPLE_RATE):
             cut = middle
     return cut
-
-
-def stream_step(model, audio, *, prompt: str | None):
-    """Return (cut, text, reject). cut None: nothing to do yet. reject: a fixed code when
-    the part could not be trusted (the app then falls back to the whole recording)."""
-    from voiceweave_worker.short_window import transcribe_short_window
-
-    cut = find_cut(audio)
-    if cut is None:
-        return None, "", None
-    part = audio[:cut]
-    if hasattr(model, "recognize"):
-        # Parakeet (sherpa_engine): no fast window or confidence checks.
-        try:
-            return cut, model.recognize(part, final=False).strip(), None
-        except Exception:
-            return cut, "", "exception"
-    try:
-        text, details = transcribe_short_window(model, part, beam_size=1, initial_prompt=prompt)
-    except Exception:
-        return cut, "", "exception"
-    if text is None:
-        reject = details.get("reject", "exception")
-        # A part with no speech (only breath or noise) is simply empty.
-        if reject == "no_speech":
-            return cut, "", None
-        return cut, "", reject
-    return cut, text.strip(), None

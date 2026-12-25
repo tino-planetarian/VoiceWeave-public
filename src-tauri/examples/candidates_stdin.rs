@@ -2,8 +2,8 @@
 //! the app would offer (default glossary as vocabulary), for checking the suggestion
 //! rule on evaluation output. Nothing is stored.
 use std::io::{BufRead, Write};
-use voiceweave_lib::candidates::find;
-use voiceweave_lib::glossary::{terms, DEFAULT_TEXT};
+use voiceweave_lib::text::candidates::find;
+use voiceweave_lib::text::glossary::{terms, DEFAULT_TEXT};
 
 fn main() {
     let glossary = terms(DEFAULT_TEXT);

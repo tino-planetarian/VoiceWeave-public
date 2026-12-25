@@ -20,6 +20,6 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src"],
+  "include": ["src", "scripts/manual-shots/main.tsx"],
   "references": [{ "path": "./tsconfig.node.json" }]
 }

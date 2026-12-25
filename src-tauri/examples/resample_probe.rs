@@ -1,6 +1,6 @@
 //! Synthetic timing of the post-stop 48 kHz -> 16 kHz conversion. No microphone is used.
 use std::time::Instant;
-use voiceweave_lib::audio::resample_mono;
+use voiceweave_lib::audio::capture::resample_mono;
 
 fn main() {
     for seconds in [1_u32, 6, 30] {

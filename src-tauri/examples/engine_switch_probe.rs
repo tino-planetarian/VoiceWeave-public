@@ -1,7 +1,7 @@
 //! Explicit, microphone-free integration test against already installed local models.
 use std::{fs, path::PathBuf, time::Instant};
-use voiceweave_lib::engine::{EngineSlot, WorkerBackend};
-use voiceweave_lib::models::{self, ModelSelection};
+use voiceweave_lib::recognizer::engine::{EngineSlot, WorkerBackend};
+use voiceweave_lib::recognizer::models::{self, ModelSelection};
 use voiceweave_lib::settings::{Settings, SettingsStore};
 
 #[tokio::main]

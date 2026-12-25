@@ -1,8 +1,8 @@
 //! Registers the default shortcuts, rebinds them to an unusual set (with a polish key)
 //! and back, then exits. Shows whether another program holds a key; nothing is typed or
 //! pressed.
-use voiceweave_lib::hotkeys::HotkeyService;
-use voiceweave_lib::shortcut::{parse_bindings, DEFAULT_RECORD, DEFAULT_REPASTE};
+use voiceweave_lib::desktop::hotkeys::HotkeyService;
+use voiceweave_lib::desktop::shortcut::{parse_bindings, DEFAULT_RECORD, DEFAULT_REPASTE};
 
 fn main() {
     let defaults = parse_bindings(DEFAULT_RECORD, DEFAULT_REPASTE, None).expect("defaults parse");

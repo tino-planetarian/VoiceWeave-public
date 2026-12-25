@@ -25,7 +25,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Frontend build failed' }
     $env:CARGO_BUILD_JOBS = '1'
     & cargo build --offline --manifest-path (Join-Path $projectRoot 'src-tauri\Cargo.toml') `
-        --features experimental-audio --bin voiceweave --target-dir $targetRoot
+        --bin voiceweave --target-dir $targetRoot
     if ($LASTEXITCODE -ne 0) { throw 'Capture development build failed' }
     Get-DistStamp (Join-Path $projectRoot 'dist') | Set-Content -Encoding ascii $stamp
     Write-Output (Join-Path $targetRoot 'debug\voiceweave.exe')

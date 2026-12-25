@@ -19,6 +19,14 @@ class ProtocolError(Exception):
     pass
 
 
+class Refused(Exception):
+    """The request is answered with "error" and this fixed code; the worker goes on."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
 def _read_exact(stream: BinaryIO, length: int) -> bytes:
     parts: list[bytes] = []
     remaining = length

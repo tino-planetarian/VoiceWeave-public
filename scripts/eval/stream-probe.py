@@ -22,7 +22,7 @@ spec = importlib.util.spec_from_file_location("eval_streaming", HERE / "eval-str
 es = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(es)
 RATE = 16000
-MIN_PENDING = 3.6  # same as the app (streaming.rs)
+MIN_PENDING = 3.6  # same as the app (audio/streaming.rs)
 
 
 def main() -> None:
@@ -36,7 +36,8 @@ def main() -> None:
     os.add_dll_directory(args.cuda_dir)
     os.environ["PATH"] = args.cuda_dir + os.pathsep + os.environ["PATH"]
     from faster_whisper import WhisperModel
-    from voiceweave_worker.streaming import stream_step
+    from voiceweave_worker.engines.whisper import recognize_part
+    from voiceweave_worker.streaming import find_cut
     from voiceweave_worker.short_window import transcribe_short_window
     from voiceweave_worker.timing import transcribe_measured
 
@@ -53,7 +54,9 @@ def main() -> None:
         if len(pending) / RATE < MIN_PENDING:
             continue
         started = time.perf_counter()
-        cut, text, reject = stream_step(model, pending, prompt="".join(texts)[-120:] or None)
+        cut, text, reject = find_cut(pending), "", None
+        if cut is not None:
+            text, reject = recognize_part(model, pending[:cut], "".join(texts)[-120:] or None)
         spent = time.perf_counter() - started
         clock = now + spent
         steps += 1

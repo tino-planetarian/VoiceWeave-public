@@ -1,41 +1,24 @@
 // Render the real dictionary editor with synthetic entries. No settings are written.
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const fs = require('node:fs');
-const path = require('node:path');
-const ts = require('typescript');
-const React = require('react');
-const { renderToStaticMarkup } = require('react-dom/server');
-// The folded explanations (Help.tsx), compiled the same way.
-const help = {};
-new Function('require', 'exports', ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/Help.tsx'), 'utf8'), {
-  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
-}).outputText)(require, help);
-const withHelp = (name) => (name === './Help' ? help : require(name));
-const compiled = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/DictionaryEditor.tsx'), 'utf8'), {
-  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
-}).outputText;
-const component = {};
-new Function('require', 'exports', compiled)(withHelp, component);
-const render = (props) => renderToStaticMarkup(React.createElement(component.DictionaryEditor, {
-  entries: [], disabled: false, onChange() {}, preview: async () => ({ text: '', replacements: 0, hints: [] }),
-  newId: () => 'id', ...props,
-}));
+const { load, render: html } = require('./ui.cjs');
+const { DictionaryEditor, addAliases, splitAliases } = load('settings/dictionary/DictionaryEditor.tsx');
+const render = (props) => html(DictionaryEditor, { entries: [], disabled: false, onChange() {}, ...props });
 
 test('aliases split on Japanese and ASCII commas and drop blanks', () => {
-  assert.deepEqual(component.splitAliases('ぼいすうぃーぶ、 ボイス ウィーブ ,,VW，'), ['ぼいすうぃーぶ', 'ボイス ウィーブ', 'VW']);
-  assert.deepEqual(component.splitAliases('   '), []);
+  assert.deepEqual(splitAliases('ぼいすうぃーぶ、 ボイス ウィーブ ,,VW，'), ['ぼいすうぃーぶ', 'ボイス ウィーブ', 'VW']);
+  assert.deepEqual(splitAliases('   '), []);
 });
 
 test('adding aliases skips duplicates, blanks and the term itself', () => {
-  assert.deepEqual(component.addAliases(['クロード'], 'クラウド、クロード', 'Claude'), ['クロード', 'クラウド']);
-  assert.deepEqual(component.addAliases([], 'Claude、 ', 'Claude'), []);
+  assert.deepEqual(addAliases(['クロード'], 'クラウド、クロード', 'Claude'), ['クロード', 'クラウド']);
+  assert.deepEqual(addAliases([], 'Claude、 ', 'Claude'), []);
 });
 
 test('registered words are compact table rows with their aliases', () => {
   const html = render({ entries: [
-    { id: 'a', term: 'Claude', aliases: ['クロード', 'クラウド'], enabled: true },
-    { id: 'b', term: 'VoiceWeave', aliases: [], enabled: false },
+    { id: 'a', term: 'Claude', aliases: ['クロード', 'クラウド'], enabled: true, note: '', hint: true },
+    { id: 'b', term: 'VoiceWeave', aliases: [], enabled: false, note: '', hint: true },
   ] });
   assert.match(html, /<table class="dictionary-list">/);
   assert.match(html, /<td>Claude<\/td><td>クロード、クラウド<\/td>/);

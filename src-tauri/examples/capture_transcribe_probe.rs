@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
-use voiceweave_lib::recording::{CaptureEvent, CaptureService, CaptureStopReason};
-use voiceweave_lib::worker::Worker;
+use voiceweave_lib::audio::recording::{CaptureEvent, CaptureService, CaptureStopReason};
+use voiceweave_lib::recognizer::worker::Worker;
 
 fn normalized(text: &str) -> String {
     text.chars()

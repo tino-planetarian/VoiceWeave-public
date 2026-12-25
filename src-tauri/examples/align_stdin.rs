@@ -1,7 +1,7 @@
 //! Writes each line of standard input with other spellings of glossary names in the
 //! default glossary's spelling, for scripts/eval/eval-terms.py. Nothing is stored.
 use std::io::{BufRead, Write};
-use voiceweave_lib::glossary::{align, terms, DEFAULT_TEXT};
+use voiceweave_lib::text::glossary::{align, terms, DEFAULT_TEXT};
 
 fn main() {
     let glossary = terms(DEFAULT_TEXT);

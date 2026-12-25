@@ -2,9 +2,10 @@
 //! repository on GitHub for the newest version number, at most once a day, and never
 //! downloads or installs anything: the user opens the download page. Nothing about the
 //! user, the recordings or the texts is sent. Off with the `check_updates` setting.
+use crate::clock::unix_now;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
 const HOST: &str = "api.github.com";
@@ -27,6 +28,7 @@ struct Known {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct UpdateStatus {
     pub current: &'static str,
     /// The published version, only when it is newer than this one.
@@ -59,12 +61,6 @@ fn published(answer: &serde_json::Value) -> Option<String> {
 /// A clock set back does not stop the checks.
 fn due(known: &Known, now: u64) -> bool {
     now < known.checked_at || now - known.checked_at >= DAY
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |time| time.as_secs())
 }
 
 fn path(app: &AppHandle) -> Option<PathBuf> {
@@ -102,7 +98,7 @@ pub fn status(app: &AppHandle) -> UpdateStatus {
 /// asked again an hour later; any answer counts for the day.
 fn check(path: &Path) {
     let mut known = load(path);
-    if !due(&known, now()) {
+    if !due(&known, unix_now()) {
         return;
     }
     let answer = crate::cloud::https(
@@ -116,7 +112,7 @@ fn check(path: &Path) {
     let Ok((status, body)) = answer else {
         return;
     };
-    known.checked_at = now();
+    known.checked_at = unix_now();
     if let Some(latest) = (status == 200)
         .then(|| serde_json::from_slice(&body).ok())
         .flatten()
@@ -208,6 +204,6 @@ mod tests {
         let known = load(&path);
         let _ = std::fs::remove_file(&path);
         assert!(known.latest.is_some());
-        assert!(!due(&known, now()));
+        assert!(!due(&known, unix_now()));
     }
 }

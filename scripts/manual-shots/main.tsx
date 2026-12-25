@@ -4,6 +4,8 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
+import type { EngineStatus } from "../../src/shared/bindings/EngineStatus";
+import type { Settings } from "../../src/shared/bindings/Settings";
 
 const params = new URLSearchParams(location.search);
 const scene = params.get("scene") ?? "ready";
@@ -11,7 +13,7 @@ const overlay = params.get("overlay");
 mockWindows(overlay ? "recording-overlay" : "main");
 
 const fresh = scene === "fresh";
-const settings = {
+const settings: Settings = {
   schema_version: 1, revision: 1,
   shortcuts: { record: "F8", repaste: "Ctrl+Alt+V", english_enabled: false, english: "Shift+F8" },
   recognition: { preset: "standard", mode: "local", cloud_hints: false },
@@ -26,28 +28,32 @@ const settings = {
   remove_fillers: true, tidy_numbers: true, fix_restatements: true,
   polish: {
     enabled: scene === "polish", shortcut: "F9", model: "qwen2.5:7b", endpoint: "http://127.0.0.1:11434",
-    append_original: true, provider: params.get("provider") ?? "local",
+    append_original: true, provider: (params.get("provider") ?? "local") as Settings["polish"]["provider"],
     profile: "", fallback: true, compose_enabled: true, compose_shortcut: "Shift+F9", compose_clipboard: false,
   },
   punctuation: { mode: "rules", model: "gemma3:4b", auto_rules_when_low_memory: true },
-  paragraphs: true, screen_context: false, streaming: true, live_preview: false,
+  paragraphs: true, screen_context: false, streaming: true, live_preview: false, check_updates: true,
+};
+
+const engine: EngineStatus = {
+  enabled: true, phase: fresh ? "missing_model" : "ready", active_preset: fresh ? null : "standard",
+  external_override: false, device: fresh ? null : "cuda",
 };
 
 const replies: Record<string, unknown> = {
-  "plugin:app|version": "0.3.29",
-  probe_worker: { version: "0.3.29" },
+  "plugin:app|version": "0.3.30",
+  probe_worker: { version: "0.3.30" },
   get_settings: { settings, recovered: false },
   hotkey_status: { record: true, repaste: true, polish: scene === "polish", compose: scene === "polish", english: false },
   development_build: false, input_probe_enabled: false, capture_probe_enabled: true,
-  engine_status: fresh ? { enabled: true, phase: "failed", active_preset: null, external_override: false, device: null }
-    : { enabled: true, phase: "ready", active_preset: "standard", external_override: false, device: "cuda" },
+  engine_status: engine,
   cuda_status: { installed: !fresh, installing: false, supported: true },
   model_inventory: [
     { preset: "standard", files_present: !fresh, location: fresh ? null : "managed" },
     { preset: "accurate", files_present: false, location: null },
     { preset: "parakeet-ja", files_present: false, location: null },
   ],
-  update_status: { current: "0.3.29", newer: params.get("newer") },
+  update_status: { current: "0.3.30", newer: params.get("newer") },
   autostart_status: { supported: true, registered: false },
   list_input_devices: [{ id: "mic", name: "マイク (USB Audio Device)", is_default: true }],
   model_setup_status: { installing: false },
@@ -70,7 +76,9 @@ if (overlay) {
   style.textContent = "*,*::before,*::after{box-sizing:border-box} html.overlay-page{background:#e8ecf2 !important} .overlay-page #root{position:fixed;left:20px;top:20px;width:188px !important;height:54px !important}";
   document.head.appendChild(style);
 }
-const { default: Root } = overlay ? await import("../../src/RecordingOverlay") : await import("../../src/App");
+const Root = overlay
+  ? (await import("../../src/overlay/RecordingOverlay")).RecordingOverlay
+  : (await import("../../src/settings/SettingsWindow")).SettingsWindow;
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(<React.StrictMode><Root /></React.StrictMode>);
 if (overlay) {
   setTimeout(() => {

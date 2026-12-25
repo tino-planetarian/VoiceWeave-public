@@ -10,14 +10,20 @@ Windows専用の常駐アプリ。Tauri 2（Rust）＋ React / TypeScript の画
 ショートカット → 録音（Rust） → 認識（Pythonワーカー / Groq） → 後処理（Rust） → 入力（Rust）
 ```
 
-- `src/`（画面、React）: `App.tsx`（設定画面の本体）、`PolishPanel.tsx`（整形）、`RecognitionMode.tsx`（認識の方式）、`ModelPanel.tsx`・`GpuPanel.tsx`（モデルとGPU部品の導入）、`DictionaryEditor.tsx`、`DiagnosticsPanel.tsx`、`OllamaGuide.tsx`。
-- `src-tauri/src/`（Rust）:
-  - `pipeline/`: 録音→認識→入力の中核（主ループは `mod.rs`、録音の出来事ごとの処理は `events.rs`、認識は `recognize.rs`、入力は `delivery.rs`、アプリ本体〔設定・画面・入力〕への依存は `host.rs` に集め、試験では偽物に差し替える。ゲート・Esc・録音中の表示の同期は `phase.rs`）。モデルの一覧は `src/shared/model_presets.json`、診断の画面の型はRustから自動生成（`src/shared/bindings`、`cargo test export_bindings`。手で直さない）。状態は `coordinator.rs`。
-  - `recording.rs`（録音）、`streaming.rs`（話しながらの認識）、`worker.rs`（ワーカーとの通信）、`engine.rs`（モデルの切り替えと巻き戻し）。
-  - 後処理: `postprocess.rs`（暴走・決まり文句・言いよどみ）、`dictionary.rs`、`glossary.rs`、`spoken.rs`（言い直し・数字）、句読点は規則か `polish.rs`（Ollama）。
-  - `polish.rs`（整形の指示とOllama通信）、`cloud.rs`（OpenAI・Anthropic・Groq）、`ollama.rs`・`ollama_install.rs`。
-  - `input.rs`（貼り付けとクリップボード）、`hotkeys.rs`、`screen.rs`（画面の言葉の読み取り）、`session_guard.rs`（ロック・スリープ）、`memory_gate.rs`（メモリ不足時の切り替え）、`memory_apps.rs`（メモリの案内と、多く使っているアプリ）、`memory_prompt.rs`（その案内の窓）、`diagnostics.rs`、`settings.rs`、`lib.rs`（画面から呼ぶコマンド）。
-- `worker/voiceweave_worker/`（Python）: `__main__.py`（通信の入口）、`sherpa_engine.py`（Parakeet）、`short_window.py`・`streaming.py`（Whisperの高速認識）、`model_install.py`・`cuda_install.py`（導入）。モデルの取得元は `*_catalog.json` に固定revisionで書く。
+- `src/`（画面、React）:
+  - `settings/`: 設定画面。`SettingsWindow.tsx` がタブと状態を組み立てる。`state/` は状態と判断（表示しない）、`basic/`・`polish/`・`dictionary/`・`setup/`・`diagnostics/` はタブごとの部品、`fields/` は共通の入力欄。
+  - `overlay/`（録音中の小窓）、`memory-prompt/`（メモリ不足の確認）。
+  - `shared/`: アプリへの命令は `commands.ts`、アプリからの知らせは `events.ts` だけが扱う（Rustとの一致は `scripts/test-commands.cjs` が確かめる）。
+- `src-tauri/src/`（Rust）: モジュールの一覧は `lib.rs`、フォルダーごとの説明はその `mod.rs` の先頭。呼び出しは `app` → `pipeline` → 部品の向きだけ。
+  - `app/`: 起動、トレイ、設定の窓、ショートカットを押したときの動き、画面から呼ぶコマンド（`commands/`）、ロック・スリープの見張り。
+  - `pipeline/`: 録音→認識→入力の中核（主ループは `run.rs`、録音の後の流れは `finish.rs`、入力は `delivery.rs`、進み具合と終わらせ方は `desk.rs`。アプリ本体〔設定・画面・入力〕への依存は `host.rs` に集め、試験 `flow_tests/` では偽物に差し替える）。
+  - `audio/`（マイクと録音）、`recognizer/`（ワーカーとの通信、モデルの切り替えと巻き戻し、導入）。
+  - `text/`: 規則だけの後処理（`postprocess/`〔暴走・決まり文句・言いよどみ〕、`dictionary.rs`、`glossary.rs`、`spoken.rs`〔言い直し・数字〕）。`punctuation/` はPC内のAIの句読点、`polish/` は整形と作文の指示。
+  - `ollama/`（PC内のAIとの通信と導入）、`cloud/`（OpenAI・Anthropic・Groq、APIキー）。
+  - `desktop/`: Windowsの操作（`input.rs`〔貼り付けとクリップボード〕、`hotkeys.rs`、`screen.rs`〔画面の言葉の読み取り〕、`overlay.rs`〔録音中の小窓〕、自動起動）。
+  - `memory/`（メモリ不足の見張りと案内）、`diagnostics/`（診断）、`settings.rs`、`paths.rs`、`update.rs`（新しい版のお知らせ）。
+  - モデルの一覧は `src/shared/model_presets.json`。画面が使う型はRustから自動生成（`src/shared/bindings`、`cargo test export_bindings`。手で直さない）。
+- `worker/voiceweave_worker/`（Python）: `__main__.py`（起動だけ）、`server.py`（要求と返事）、`hints.py`（辞書などの手がかり）、`engines/`（`whisper.py` と `parakeet.py`。同じ呼び方で答える）、`short_window.py`・`streaming.py`（Whisperの高速認識）、`model_install.py`・`cuda_install.py`（導入）。モデルの取得元は `*_catalog.json` に固定revisionで書く。
 - `scripts/`: ビルド・起動・試験・評価の道具。
 
 ## 開発環境
@@ -40,7 +46,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\run-capture-dev.ps
 # 試験一式
 powershell -NoProfile -File .\scripts\verify.ps1
 cd src-tauri; cargo test --all-targets
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --features experimental-audio -- -D warnings
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 ```
 
 インストーラー: ワーカーを変えたときは `scripts/build-worker.ps1`（PyInstallerで固める）、続けて `scripts/build-installer.ps1`。出力は `src-tauri/target/release/bundle/nsis/`。このスクリプトはWindowsのユーザー名とプロジェクトのフォルダーがビルドに埋め込まれないよう置き換え、`scripts/check-distribution.py` で本体・ワーカー・インストーラーの中身を検査する（空白を含むフォルダーでは動かない）。

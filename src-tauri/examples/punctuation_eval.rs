@@ -1,14 +1,19 @@
 //! Runs the app's punctuation steps on synthetic text, for scripts/eval/punct-long.py.
-//! Each input line is JSON: {"parts": ["…", …], "model": "gemma3:4b" or null}. Each part
-//! is what one recognized stretch gave; with a model, a part with a long unmarked run gets
-//! the local AI's punctuation first, as in the app. Then the rule punctuation, tidying and
-//! paragraphs run on the joined text. Prints one JSON line per input. Nothing is stored.
-//! "app:<model>": as the app does since 2026-12-13 (polish::punctuate_with_model once on
-//! the joined text). "<model>": the earlier per-part AI. "judge:<model>": no per-part AI; after the rules, the model is asked once, on the whole
-//! text, which candidate places end a sentence (polish::judge_sentence_ends).
+//! Each input line is JSON: {"parts": ["…", …], "model": "app:gemma3:4b" or null}. Each
+//! part is what one recognized stretch gave. Prints one JSON line per input. Nothing is
+//! stored.
+//! - null: the rules only.
+//! - "app:<model>": as the app does since 2026-12-13 (`punctuation::punctuate`, once on the
+//!   joined text).
+//! - "judge:<model>": after the rules, the model is only asked which candidate places end a
+//!   sentence (`punctuation::judge_sentence_ends`).
+//!
+//! The per-part AI used until 2026-12-13 ("<model>") was removed with its code on
+//! 2026-12-25; its results are in docs/VALIDATION.md.
 use std::io::{BufRead, Write};
 use std::time::{Duration, Instant};
-use voiceweave_lib::{polish, postprocess};
+use voiceweave_lib::punctuation;
+use voiceweave_lib::text::postprocess;
 
 const ENDPOINT: &str = "http://127.0.0.1:11434";
 /// Same threshold the app uses before asking the model.
@@ -20,30 +25,30 @@ fn main() {
     for line in stdin.lock().lines() {
         let line = line.expect("utf-8 input");
         let input: serde_json::Value = serde_json::from_str(&line).expect("json input");
-        let (judge, model) = match input["model"].as_str() {
-            Some(name) if name.starts_with("app:") => (Some(&name[4..]), Some("app")),
-            Some(name) if name.starts_with("judge:") => (Some(&name[6..]), None),
-            other => (None, other),
-        };
-        let mut joined = String::new();
-        let (mut asked, mut accepted, mut ms) = (0, 0, 0_u128);
-        if let (Some(name), Some("app")) = (judge, model) {
+        let joined: String = input["parts"]
+            .as_array()
+            .expect("parts")
+            .iter()
+            .map(|part| part.as_str().expect("part text"))
+            .collect();
+        let model = input["model"].as_str();
+        let judge = model.and_then(|name| name.strip_prefix("judge:"));
+        let app = model.and_then(|name| name.strip_prefix("app:"));
+        assert!(
+            model.is_none() || judge.is_some() || app.is_some(),
+            "the model is app:<name>, judge:<name> or null"
+        );
+        if let Some(name) = app {
             // As the app does now: once on the joined text after the recording.
-            let parts: Vec<&str> = input["parts"]
-                .as_array()
-                .expect("parts")
-                .iter()
-                .map(|p| p.as_str().expect("part"))
-                .collect();
             let started = Instant::now();
-            let (text, calls, _) = polish::punctuate_with_model(
+            let (text, calls, _) = punctuation::punctuate(
                 ENDPOINT,
                 name,
-                &parts.concat(),
+                &joined,
                 RUN,
                 input["budget_ms"]
                     .as_u64()
-                    .map_or(polish::PUNCTUATION_BUDGET, Duration::from_millis),
+                    .map_or(punctuation::BUDGET, Duration::from_millis),
                 &|| false,
             );
             let ms = started.elapsed().as_millis();
@@ -56,32 +61,20 @@ fn main() {
             writeln!(out, "{result}").expect("write");
             continue;
         }
-        for part in input["parts"].as_array().expect("parts") {
-            let part = part.as_str().expect("part text");
-            match model.filter(|_| polish::needs_punctuation(part, RUN)) {
-                Some(model) => {
-                    asked += 1;
-                    let started = Instant::now();
-                    // Generous: this measures quality; the app's own limit is 5 s.
-                    let answer = polish::punctuate(ENDPOINT, model, part, Duration::from_secs(60));
-                    ms += started.elapsed().as_millis();
-                    match answer {
-                        Ok(answer) => {
-                            accepted += 1;
-                            joined.push_str(&answer);
-                        }
-                        Err(_) => joined.push_str(part),
-                    }
-                }
-                None => joined.push_str(part),
-            }
-        }
+        let (mut asked, mut accepted, mut ms) = (0, 0, 0_u128);
         let mut text = postprocess::punctuate(&joined).text;
         if let Some(model) = judge {
             asked += 1;
             let started = Instant::now();
-            let answer =
-                polish::judge_sentence_ends(ENDPOINT, model, &text, Duration::from_secs(60));
+            // Generous: this measures quality, not the app's time limit.
+            let answer = punctuation::judge_sentence_ends(
+                ENDPOINT,
+                model,
+                &text,
+                started + Duration::from_secs(60),
+                &|| false,
+                &mut None,
+            );
             ms += started.elapsed().as_millis();
             if let Ok(answer) = answer {
                 accepted += 1;

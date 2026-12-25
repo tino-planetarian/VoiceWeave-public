@@ -1,25 +1,11 @@
 // Render the actual component with synthetic metadata. No browser/Tauri or mic.
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const fs = require('node:fs');
-const path = require('node:path');
-const ts = require('typescript');
-const React = require('react');
-const { renderToStaticMarkup } = require('react-dom/server');
-// The folded explanations (Help.tsx), compiled the same way.
-const help = {};
-new Function('require', 'exports', ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/Help.tsx'), 'utf8'), {
-  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
-}).outputText)(require, help);
-const withHelp = (name) => (name === './Help' ? help : require(name));
-const filename = path.join(__dirname, '../src/DiagnosticsPanel.tsx');
-const compiled = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
-}).outputText;
-const component = {};
-// The only evaluated input is the checked-in component, never diagnostic data.
-new Function('require', 'exports', compiled)(withHelp, component);
-const render = (snapshot) => renderToStaticMarkup(React.createElement(component.DiagnosticsPanel, { snapshot }));
+const { load, render: html } = require('./ui.cjs');
+const { DiagnosticsPanel } = load('settings/diagnostics/DiagnosticsPanel.tsx');
+const { diagnosticsText } = load('settings/diagnostics/copyText.ts');
+const { newerDiagnostics } = load('settings/diagnostics/useDiagnostics.ts');
+const render = (snapshot) => html(DiagnosticsPanel, { snapshot });
 const latest = {
   attempt: 2, model: 'standard', outcome: 'sent_unverified',
   timings: { stop_to_complete_ms: 9000, stream_stop_ms: 0, conversion_ms: null },
@@ -54,9 +40,9 @@ test('cold snapshot does not invent a completed attempt', () => {
 test('late initial snapshot cannot erase a more recent event', () => {
   const event = { revision: 3, latest, last_error: null };
   const initial = { revision: 1, latest: null, last_error: null };
-  assert.equal(component.newerDiagnostics(event, initial), event);
-  assert.equal(component.newerDiagnostics(null, initial), initial);
-  assert.equal(component.newerDiagnostics(initial, event), event);
+  assert.equal(newerDiagnostics(event, initial), event);
+  assert.equal(newerDiagnostics(null, initial), initial);
+  assert.equal(newerDiagnostics(initial, event), event);
 });
 
 test('recognition path is shown with a plain label and is optional', () => {
@@ -84,7 +70,7 @@ test('the latest recording says when its audio stopped, and errors after the fir
   const failure = { attempt: 1, stage: 'capture_stream', code: 'audio_stream', backend_kind: 'device_not_available',
     fault_position: { callback: 12, audio_ms: 1250, xruns: 2, later_faults: 1 } };
   assert.match(render({ revision: 24, latest, last_error: failure }), /その後のエラー: 1 回/);
-  const copied = component.diagnosticsText({ revision: 26, latest: { ...latest, audio_gap: true }, last_error: failure });
+  const copied = diagnosticsText({ revision: 26, latest: { ...latest, audio_gap: true }, last_error: failure });
   assert.match(copied, /途中の音切れ/);
   assert.match(copied, /その後のエラー 1 回/);
   // A record written before the count existed shows nothing for it.
@@ -98,7 +84,7 @@ test('Esc hand-back failures are shown and copied only once one happened', () =>
   assert.doesNotMatch(render({ revision: 41, latest, last_error: null }), /Escを返せなかった/);
   const missed = { ...clean, timed_out: 1, unregister_failed: 2 };
   assert.match(render({ revision: 42, latest, last_error: null, escape: missed }), /0\.2秒で返し終わらず 1 \/ Windowsが解除を拒否 2（返せた回数 12）/);
-  assert.match(component.diagnosticsText({ revision: 43, latest, last_error: null, escape: missed }), /Escを返せなかった回数/);
+  assert.match(diagnosticsText({ revision: 43, latest, last_error: null, escape: missed }), /Escを返せなかった回数/);
 });
 
 test('local-AI punctuation requests are shown and copied as counts only', () => {
@@ -108,7 +94,7 @@ test('local-AI punctuation requests are shown and copied as counts only', () => 
   const html = render({ revision: 51, latest: { ...latest, punctuation_calls: calls }, last_error: null, punctuation: stats });
   assert.match(html, /AIによる句読点の集計（[^）]*、2 回の録音）: 頼んだ部分 5 \/ 使えた 3 \/ 文字が変わり不採用 1 \/ 間に合わず 1 \/ その他の失敗 0/);
   assert.match(html, /AIによる句読点の内訳: 頼んだ部分 5/);
-  const copied = component.diagnosticsText({ revision: 52, latest: { ...latest, punctuation_calls: calls }, last_error: null, punctuation: stats,
+  const copied = diagnosticsText({ revision: 52, latest: { ...latest, punctuation_calls: calls }, last_error: null, punctuation: stats,
     recent_slow: [{ at: 1765000000, earlier_run: true, attempt: 3, model: "standard", stop_to_complete_ms: 4000, punctuation_calls: calls }] });
   assert.match(copied, /AIによる句読点の集計/);
   assert.match(copied, /AIによる句読点の内訳/);
@@ -122,7 +108,7 @@ test('words copied from the earlier text are shown and copied as counts only', (
   const html = render({ revision: 56, latest: { ...latest, echo_checks }, last_error: null, echo });
   assert.match(html, /前の文と同じ言葉が出た区間: 2 区間を認識し直し、1 区間を差し替え/);
   assert.match(html, /区間の集計（[^）]*、40 回の録音）: 2 区間を認識し直し/);
-  const copied = component.diagnosticsText({ revision: 57, latest: { ...latest, echo_checks }, last_error: null, echo,
+  const copied = diagnosticsText({ revision: 57, latest: { ...latest, echo_checks }, last_error: null, echo,
     recent_slow: [{ at: 1765000000, earlier_run: true, attempt: 3, model: "standard", stop_to_complete_ms: 4000, echo_checks }] });
   assert.match(copied, /区間の集計/);
   assert.match(copied, /前の文と同じ言葉が出た区間: 2 区間/);
@@ -134,7 +120,7 @@ test('the two local-AI punctuation steps show their time and the model loading',
   const steps = { fill: { ms: 4100, load_ms: 2300, calls: one, commas: 3, stops: 1 }, judge: { ms: 400, load_ms: 20, calls: one, commas: -2, stops: 2 } };
   const html = render({ revision: 60, latest: { ...latest, punctuation_steps: steps }, last_error: null });
   assert.match(html, /AIによる句読点の段階: 句読点のない部分を補う 4\.1秒（頼んだ部分 1 \/ 使えた 1、うちAIの読み込み 2\.3秒 · 「、」\+3 「。」\+1） · 文の終わりの判断 0\.4秒（頼んだ部分 1 \/ 使えた 1 · 「、」-2 「。」\+2）/);
-  const copied = component.diagnosticsText({ revision: 61, latest: { ...latest, punctuation_steps: steps }, last_error: null,
+  const copied = diagnosticsText({ revision: 61, latest: { ...latest, punctuation_steps: steps }, last_error: null,
     recent_slow: [{ at: 1765000000, earlier_run: true, attempt: 3, model: "standard", stop_to_complete_ms: 5000, local_ai: true, local_model_kind: "qwen25_7b", punctuation_steps: { fill: null, judge: steps.judge } }] });
   assert.match(copied, /AIによる句読点の段階: 句読点のない部分を補う 4\.1秒/);
   assert.match(copied, /文の終わりの判断 0\.4秒（頼んだ部分 1 \/ 使えた 1 · 「、」-2 「。」\+2）/);
@@ -191,7 +177,7 @@ test('the loudest moment is shown with the latest recording, the last error and 
     recent_slow: [{ at: 1764900100, earlier_run: false, attempt: 88, model: 'standard', stop_to_complete_ms: 2500, memory: null, gpu: null, local_ai: false, peak: { ...click, near_full: 0, near_full_bursts: 0 } }] };
   const html = render(snapshot);
   assert.match(html, /いちばん大きい音は録音開始から 31\.25 秒（変換前 0 dB） · 上限近く（-1 dB以上）の音 1 個・1 か所 · 音切れ 1 回（いちばん大きい音のすぐ近く）/);
-  const text = component.diagnosticsText(snapshot);
+  const text = diagnosticsText(snapshot);
   assert.match(text, /試行 87: .*大きい音 31\.25 秒（上限近く 1 個・1 か所、音切れの近く）/);
   assert.match(text, /  いちばん大きい音は録音開始から 31\.25 秒/);
   // A slow recording without samples near full scale does not mention it.
@@ -207,12 +193,12 @@ test('why low memory held the AI punctuation back is shown with the latest recor
     recent_slow: [{ at: 1764900100, earlier_run: true, attempt: 91, model: 'standard', stop_to_complete_ms: 2500, memory: null, gpu: null, local_ai: false, memory_hold: { ...hold, at_end: true } }] };
   const html = render(snapshot);
   assert.match(html, /メモリ不足のため、句読点は規則で打ちました（録音の開始時に判断） · 空き 4\.5 GB（必要 5\.9 GB、うちAIのモデルを読み込む分 3\.3 GB） · 仮想メモリの残り 9\.0 GB（必要 3\.0 GB）/);
-  const text = component.diagnosticsText(snapshot);
+  const text = diagnosticsText(snapshot);
   assert.match(text, /試行 90: .*メモリ不足で規則の句読点（空き 4\.5 \/ 必要 5\.9 GB）/);
   assert.match(text, /試行 91: .*メモリ不足で規則の句読点/);
   assert.match(text, /メモリ不足のため、句読点は規則で打ちました（録音の開始時に判断）/);
   // Records without it say nothing about it.
-  assert.doesNotMatch(component.diagnosticsText({ revision: 72, latest, last_error: null }), /規則の句読点|規則で打ちました/);
+  assert.doesNotMatch(diagnosticsText({ revision: 72, latest, last_error: null }), /規則の句読点|規則で打ちました/);
 });
 
 test('recent errors, slow recordings and gap counts are listed and copied, numbers only', () => {
@@ -230,7 +216,7 @@ test('recent errors, slow recordings and gap counts are listed and copied, numbe
   assert.match(html, /Ollama使用中/);
   assert.match(html, /90%以上: 録音 4 回 · 途中の音切れ 1 回/);
   assert.doesNotMatch(html, /80〜89%/);
-  const text = component.diagnosticsText(snapshot);
+  const text = diagnosticsText(snapshot);
   assert.match(text, /最近の遅かった回/);
   assert.match(text, /音切れの集計/);
   assert.match(text, /整形 2\.100 秒 · PC内のAIを使う設定/);
@@ -243,7 +229,7 @@ test('start-up failures and other microphone faults are counted apart from gaps'
     revision: 4, latest: null, last_error: null,
     gaps: { since: 1764800000, faults_since: 1765200000, bands: [{ recordings: 3, start_gaps: 1, mid_gaps: 0, start_failures: 1, other_faults: 2 }, { recordings: 0, start_gaps: 0, mid_gaps: 0 }, { recordings: 0, start_gaps: 0, mid_gaps: 0 }] },
   };
-  const text = component.diagnosticsText(snapshot);
+  const text = diagnosticsText(snapshot);
   assert.match(text, /途中の音切れ 0 回 · 開始直後の欠落 1 回 · 開始時の失敗 1 回 · ほかの録音障害 2 回/);
   assert.match(text, /開始時の失敗・ほかの録音障害は .+ から/);
 });
@@ -251,7 +237,7 @@ test('start-up failures and other microphone faults are counted apart from gaps'
 test('a history that could not be read or saved is said on screen and in the copy', () => {
   const snapshot = { revision: 30, latest: null, last_error: null, history_problem: 'not_saved' };
   assert.match(render(snapshot), /診断履歴を保存できませんでした/);
-  assert.match(component.diagnosticsText(snapshot), /診断履歴を保存できませんでした/);
+  assert.match(diagnosticsText(snapshot), /診断履歴を保存できませんでした/);
   assert.match(render({ ...snapshot, history_problem: 'unreadable' }), /broken-（数字）\.json/);
   assert.doesNotMatch(render({ ...snapshot, history_problem: null }), /診断履歴を/);
 });
@@ -259,13 +245,13 @@ test('a history that could not be read or saved is said on screen and in the cop
 test('a local model name from the settings is shown on screen but never copied', () => {
   const named = { ...latest, local_model: 'my-private-model:7b' };
   assert.match(render({ revision: 20, latest: named, last_error: null }), /my-private-model/);
-  const text = component.diagnosticsText({ revision: 21, latest: named, last_error: null });
+  const text = diagnosticsText({ revision: 21, latest: named, last_error: null });
   assert.match(text, /PC内のAI: 使う設定/);
   assert.doesNotMatch(text, /my-private-model/);
 });
 
 test('the copied text names external AI services but not the model names typed in settings', () => {
-  const text = component.diagnosticsText({ revision: 4, latest: {
+  const text = diagnosticsText({ revision: 4, latest: {
     ...latest, cloud_drafts: [{ service: 'openai', model: 'my-private-model-x', ms: 1200, ok: true }],
     local_model: 'my-local-model-y',
   }, last_error: null });
@@ -285,9 +271,9 @@ test('cloud requests show where they stopped and whether this PC stood in, times
   const early = { revision: 33, latest: { ...cloudy, cloud_fallback: 'late' }, last_error: null };
   assert.doesNotMatch(render(early), /クラウドで認識できず/);
   assert.match(render(early), /PCの結果を先に採用（クラウドの返事を待たず）/);
-  assert.match(component.diagnosticsText(snapshot), pattern);
+  assert.match(diagnosticsText(snapshot), pattern);
   const failed = { ...cloudy, cloud_attempts: [{ ...cloudy.cloud_attempts[0], abandoned: false, error_code: 12002 }] };
-  assert.match(component.diagnosticsText({ revision: 31, latest: failed, last_error: null }), /接続・送信で失敗 · エラー 12002/);
+  assert.match(diagnosticsText({ revision: 31, latest: failed, last_error: null }), /接続・送信で失敗 · エラー 12002/);
 });
 
 test('a slow cloud recording keeps where its request stopped', () => {
@@ -297,7 +283,7 @@ test('a slow cloud recording keeps where its request stopped', () => {
     cloud_fallback: 'timeout', local_used: true,
     cloud_attempts: [{ model: 'whisper-large-v3', send_ms: 0, wait_ms: 3250, read_ms: null, status: null, stopped_in: 'wait', error_code: null, abandoned: true }],
   }] };
-  const text = component.diagnosticsText(snapshot);
+  const text = diagnosticsText(snapshot);
   assert.match(text, /試行 5: 11\.595 秒.*クラウドで認識できず（応答が遅い）.*その結果を使用.*返事待ちで止まったまま/);
 });
 
@@ -305,33 +291,33 @@ test('a recording the cloud and this PC both failed keeps the cloud steps in the
   const report = { attempt: 7, stage: 'worker', code: 'timeout', backend_kind: null,
     cloud_fallback: 'unreachable',
     cloud_attempts: [{ model: 'whisper-large-v3', send_ms: 120, wait_ms: null, read_ms: null, status: null, stopped_in: 'send', error_code: 12029, abandoned: false }] };
-  const text = component.diagnosticsText({ revision: 33, latest, last_error: report, recent_errors: [{ at: 1765000000, earlier_run: false, report }] });
+  const text = diagnosticsText({ revision: 33, latest, last_error: report, recent_errors: [{ at: 1765000000, earlier_run: false, report }] });
   assert.match(text, /試行 7: .*クラウドで認識できず（接続できない） · クラウドの通信 1: .*接続・送信で失敗 · エラー 12029/);
 });
 
 test('the points inside a stalled send are listed in order', () => {
   const trace = { model: 'whisper-large-v3', send_ms: 2000, wait_ms: null, read_ms: null, status: null, stopped_in: 'send', error_code: null, abandoned: true,
     marks: { resolving_ms: 0, resolved_ms: 5, connecting_ms: 6, connected_ms: 30 } };
-  const text = component.diagnosticsText({ revision: 34, latest: { ...latest, cloud_attempts: [trace] }, last_error: null });
+  const text = diagnosticsText({ revision: 34, latest: { ...latest, cloud_attempts: [trace] }, last_error: null });
   assert.match(text, /［送信の内訳: 名前解決開始 0\.000 秒 → 名前解決済み 0\.005 秒 → 接続開始 0\.006 秒 → 接続済み 0\.030 秒］/);
 });
 
 test('a stop that waited for recognition while speaking, and a held-up capture thread, are shown', () => {
   const waited = { ...latest, stopped_during: 'rescue', stop_waits: { part_ms: 0, rescue_ms: 2100, guess_ms: 0 }, callback_wait_ms: 64, timings: { ...latest.timings, handoff_ms: 2150 } };
-  const text = component.diagnosticsText({ revision: 40, latest: waited, last_error: null });
+  const text = diagnosticsText({ revision: 40, latest: waited, last_error: null });
   assert.match(text, /止めたとき裏で認識していたもの: 疑わしい区切りの確実な認識し直し。内訳: 認識し直し 2\.100 秒/);
   assert.match(text, /音声受信の最長の間隔: 0\.064 秒/);
   assert.match(text, /話しながらの認識の区切りを待った時間（停止後、残りの認識の前）: 2\.150 秒/);
   // Not measured (older records): no row for it.
-  assert.doesNotMatch(component.diagnosticsText({ revision: 41, latest, last_error: null }), /区切りを待った時間/);
+  assert.doesNotMatch(diagnosticsText({ revision: 41, latest, last_error: null }), /区切りを待った時間/);
   const slow = { revision: 42, latest, last_error: null, recent_slow: [{
     at: 1765000000, earlier_run: false, attempt: 26, model: 'turbo', stop_to_complete_ms: 2706, audio_ms: 19400,
     worker_ms: 346, path: null, fallback_reason: null, memory: null, gpu: null, handoff_ms: 2300, stopped_during: 'part', stop_waits: { part_ms: 400, rescue_ms: 1900, guess_ms: 0 }, callback_wait_ms: 12,
   }] };
-  assert.match(component.diagnosticsText(slow), /試行 26: 2\.706 秒.*区切りの待ち 2\.300 秒（話の区切り。内訳: 区切りの認識 0\.400 秒、認識し直し 1\.900 秒）/);
-  assert.doesNotMatch(component.diagnosticsText(slow), /音声受信の最長の間隔 0\.012/);
+  assert.match(diagnosticsText(slow), /試行 26: 2\.706 秒.*区切りの待ち 2\.300 秒（話の区切り。内訳: 区切りの認識 0\.400 秒、認識し直し 1\.900 秒）/);
+  assert.doesNotMatch(diagnosticsText(slow), /音声受信の最長の間隔 0\.012/);
   const report = { attempt: 9, stage: 'capture_stream', code: 'audio_stream', backend_kind: 'xrun',
     fault_position: { callback: 900, audio_ms: 9000, xruns: 1, later_faults: 0, fault_wait_ms: 230 } };
-  assert.match(component.diagnosticsText({ revision: 43, latest, last_error: report, recent_errors: [{ at: 1765000000, earlier_run: false, report }] }),
+  assert.match(diagnosticsText({ revision: 43, latest, last_error: report, recent_errors: [{ at: 1765000000, earlier_run: false, report }] }),
     /試行 9: .*録音開始から 9\.00 秒 · それまでの音声受信の最長の間隔 0\.230 秒/);
 });
