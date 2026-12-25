@@ -383,6 +383,7 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                     text: String::new(),
                     timings: Default::default(),
                     topic_pass: false,
+                    echo: Default::default(),
                 }))
             } else {
                 // Topics only for a recording recognized in one go: while speaking, the
@@ -560,6 +561,11 @@ pub(super) async fn on_capture_event(event: CaptureEvent, context: PipelineConte
                             streamed.as_ref().map_or(0, |stream| stream.topic_passes)
                                 + usize::from(response.topic_pass),
                         );
+                        let mut echo = streamed
+                            .as_ref()
+                            .map_or_else(Default::default, |stream| stream.echo);
+                        echo.add(response.echo);
+                        metrics.report.echo_checks = streamed.is_some().then_some(echo);
                     }
                     if cancellation.load(Ordering::Acquire) != expected_generation {
                         coordinator.request_cancel();

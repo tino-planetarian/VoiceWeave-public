@@ -31,6 +31,8 @@ pub struct StreamState {
     pub rescued: usize,
     /// Parts recognized again with the glossary topic's terms.
     pub topic_passes: usize,
+    /// Parts checked for words copied from the earlier text.
+    pub echo: crate::diagnostics::EchoChecks,
 }
 
 impl StreamState {
@@ -46,6 +48,7 @@ impl StreamState {
             failure: None,
             rescued: 0,
             topic_passes: 0,
+            echo: Default::default(),
         }
     }
 
@@ -61,6 +64,7 @@ impl StreamState {
             failure: None,
             rescued: 0,
             topic_passes: 0,
+            echo: Default::default(),
         }
     }
 

@@ -221,6 +221,7 @@ def main() -> int:
                 hints = "、".join(header.get("dictionary_hints", []))
                 context = str(header.get("context", ""))[-200:]
                 prompt = (hints + ("、" if hints and context else "") + context) or None
+                from voiceweave_worker.echo import may_echo, replaces
                 from voiceweave_worker.topics import parse, topic_terms, with_topic
 
                 started = time.perf_counter()
@@ -236,8 +237,20 @@ def main() -> int:
                         text = again[1]
                     else:
                         terms = []
+                # Words copied from the context instead of heard: once more without it.
+                echoed = None
+                if context and text and not hasattr(model, "use_hints") and may_echo(text, context):
+                    echoed = "kept"
+                    again = stream_step(model, audio, prompt=hints or None)
+                    if again[2] is not None:
+                        # In doubt without the context too: the app has this part
+                        # recognized the careful way ("transcribe", which checks as well).
+                        cut, text, reject = again
+                        echoed = None
+                    elif again[0] == cut and replaces(text, again[1], context):
+                        text, echoed = again[1], "replaced"
                 _send("stream_result", request_id, session_id=header.get("session_id"), cut=cut,
-                      text=text, reject=reject, topic_terms=len(terms),
+                      text=text, reject=reject, topic_terms=len(terms), echo=echoed,
                       elapsed_ms=round((time.perf_counter() - started) * 1000))
             elif kind == "transcribe":
                 if model is None:
@@ -319,6 +332,7 @@ def main() -> int:
                         extra = {"fallback_reason": details.get("reject", "exception")}
                     return raw_text, info.language, path, timings, extra
 
+                from voiceweave_worker.echo import may_echo, replaces
                 from voiceweave_worker.topics import parse, topic_terms, with_topic
 
                 if hasattr(model, "use_hints"):
@@ -346,6 +360,15 @@ def main() -> int:
                         timings = {"elapsed_ms": round((time.perf_counter() - started) * 1000)}
                     else:
                         terms = []
+                # Words copied from the context instead of heard: once more without it.
+                if context and raw_text and may_echo(raw_text, context):
+                    again = recognize(hints or None)
+                    if replaces(raw_text, again[0], context):
+                        raw_text, language, path, _, extra = again
+                        extra["echo"] = "replaced"
+                    else:
+                        extra["echo"] = "kept"
+                    timings = {"elapsed_ms": round((time.perf_counter() - started) * 1000)}
                 extra["topic_terms"] = len(terms)
                 _send(
                     "result",

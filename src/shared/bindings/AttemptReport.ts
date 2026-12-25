@@ -4,6 +4,7 @@ import type { CloudDraft } from "./CloudDraft";
 import type { CloudError } from "./CloudError";
 import type { CloudTrace } from "./CloudTrace";
 import type { DiagnosticModel } from "./DiagnosticModel";
+import type { EchoChecks } from "./EchoChecks";
 import type { FallbackReason } from "./FallbackReason";
 import type { GpuMemory } from "./GpuMemory";
 import type { Loudness } from "./Loudness";
@@ -83,6 +84,11 @@ stream_failure: string | null,
  * Parts (while speaking and the rest) recognized again with the glossary topic's terms.
  */
 topic_passes: number | null, 
+/**
+ * Parts recognized while speaking and the rest: checked for words copied from the
+ * earlier text (None: not recognized while speaking).
+ */
+echo_checks: EchoChecks | null, 
 /**
  * Compose mode: characters of copied reference text used (0: none). None: not compose.
  */

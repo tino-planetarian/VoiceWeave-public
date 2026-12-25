@@ -24,6 +24,7 @@ hiddenimports += [
     'voiceweave_worker.resident',
     'voiceweave_worker.sherpa_engine',
     'voiceweave_worker.topics',
+    'voiceweave_worker.echo',
     'huggingface_hub',
 ]
 

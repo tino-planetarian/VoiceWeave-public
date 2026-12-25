@@ -1339,6 +1339,7 @@ async fn serve(
                                             if step.cut.is_some() && step.topic_pass {
                                                 state.topic_passes += 1;
                                             }
+                                            state.echo.add(step.echo);
                                             step.cut.map(|cut| (cut, step.text))
                                         }
                                         // The quick way doubted this part (too dense, repeated…).
@@ -1362,6 +1363,7 @@ async fn serve(
                                             {
                                                 Ok(result) => {
                                                     state.rescued += 1;
+                                                    state.echo.add(result.echo);
                                                     Some((cut, result.text))
                                                 }
                                                 Err(_) => {

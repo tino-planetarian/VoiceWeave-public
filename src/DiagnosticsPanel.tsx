@@ -20,6 +20,8 @@ import type { Outcome } from "./shared/bindings/Outcome";
 import type { PeakDetail } from "./shared/bindings/PeakDetail";
 import type { MemoryHold } from "./shared/bindings/MemoryHold";
 import type { PolishResult } from "./shared/bindings/PolishResult";
+import type { EchoChecks } from "./shared/bindings/EchoChecks";
+import type { EchoStats } from "./shared/bindings/EchoStats";
 import type { PunctuationCalls } from "./shared/bindings/PunctuationCalls";
 import type { PunctuationStep } from "./shared/bindings/PunctuationStep";
 import type { LocalModelKind } from "./shared/bindings/LocalModelKind";
@@ -83,6 +85,12 @@ function punctuationStatsLine(stats: PunctuationStats | undefined) {
   if (!stats || stats.since === 0) return null;
   return `AIによる句読点の集計（${when(stats.since)} から、${stats.recordings} 回の録音）: ${callsLine(stats.calls)}`;
 }
+// Words the recognizer copied from the earlier text instead of hearing them (2026-12-25).
+const echoText = (checks: EchoChecks) => `${checks.checked} 区間を認識し直し、${checks.replaced} 区間を差し替え`;
+function echoStatsLine(stats: EchoStats | undefined) {
+  if (!stats || stats.since === 0) return null;
+  return `前の文と同じ言葉が出た区間の集計（${when(stats.since)} から、${stats.recordings} 回の録音）: ${echoText(stats.checks)}`;
+}
 // Errors after the first fatal one, which alone decides the kind (C3-07).
 const laterFaults = (count: number | undefined) => count ? ` / その後のエラー ${count} 回` : "";
 // Wall-clock times of the kept records, in the PC's own time zone.
@@ -119,6 +127,7 @@ function slowLine(record: SlowRecord) {
   if (record.retry_ms != null) parts.push(`再準備 ${seconds(record.retry_ms)}`);
   if (record.handoff_ms != null && record.handoff_ms >= 100) parts.push(`区切りの待ち ${seconds(record.handoff_ms)}${record.stopped_during ? `（${stopDuringLabels[record.stopped_during]}${waitsText(record.stop_waits)}）` : ""}`);
   if (record.callback_wait_ms != null && record.callback_wait_ms >= 50) parts.push(`音声受信の最長の間隔 ${seconds(record.callback_wait_ms)}`);
+  if (record.echo_checks?.checked) parts.push(`前の文と同じ言葉: ${echoText(record.echo_checks)}`);
   if (record.punctuation_ms != null) parts.push(`句読点 ${seconds(record.punctuation_ms)}`);
   if (record.punctuation_calls?.asked) parts.push(`AIの句読点: ${callsLine(record.punctuation_calls)}`);
   const recordSteps = stepsLine(record.punctuation_steps);
@@ -365,6 +374,8 @@ export function diagnosticsText(snapshot: DiagnosticsSnapshot | null): string {
   if (escape) lines.push("", escape);
   const punctuation = punctuationStatsLine(snapshot.punctuation);
   if (punctuation) lines.push("", punctuation);
+  const echo = echoStatsLine(snapshot.echo);
+  if (echo) lines.push("", echo);
   if (empty && empty.attempt !== latest?.attempt) {
     lines.push("", `最後に文字にならなかった録音（試行 ${empty.attempt}）${empty.loudness ? `: ${loudnessLine(empty.loudness)}` : ""}`);
   }
@@ -390,6 +401,7 @@ export function diagnosticsText(snapshot: DiagnosticsSnapshot | null): string {
     if (latest.tentative_previews) lines.push(`仮の表示: ${latest.tentative_previews} 回 / 最も遅い回 ${seconds(latest.tentative_max_ms)}`);
     if (latest.stopped_during) lines.push(`止めたとき裏で認識していたもの: ${stopDuringLabels[latest.stopped_during]}${waitsText(latest.stop_waits)}`);
     if (latest.callback_wait_ms != null) lines.push(`音声受信の最長の間隔: ${seconds(latest.callback_wait_ms)}`);
+    if (latest.echo_checks?.checked) lines.push(`前の文と同じ言葉が出た区間: ${echoText(latest.echo_checks)}`);
     if (latest.punctuation) lines.push(`AIによる句読点: ${latest.punctuation === "drafted" ? "使用" : polishLabels[latest.punctuation]}`);
     if (latest.punctuation_calls?.asked) lines.push(`AIによる句読点の内訳: ${callsLine(latest.punctuation_calls)}`);
     const latestSteps = stepsLine(latest.punctuation_steps);
@@ -494,6 +506,9 @@ export function DiagnosticsPanel({ snapshot }: { snapshot: DiagnosticsSnapshot |
     {punctuationStatsLine(snapshot?.punctuation) && <div className="diagnostic-summary">
       <Help as="p" className="detail" title={punctuationStatsLine(snapshot?.punctuation)}>PC内のAIに句読点を頼んだ部分の数（句読点のない部分は1録音でまとめて1回の通信で頼むので、通信の回数ではありません）と、その答えを使えたかの数字だけです（文章は残しません）。使えなかった回は規則で補っています。起動し直しても残ります。</Help>
     </div>}
+    {echoStatsLine(snapshot?.echo) && <div className="diagnostic-summary">
+      <Help as="p" className="detail" title={echoStatsLine(snapshot?.echo)}>話しながらの認識で、前の文と同じ言葉が8文字以上続いて出た区間は、前の文を渡さずに認識し直します。同じ言葉が出なくなれば、話していない繰り返しとみて差し替えます。数字だけで、文章は残しません。</Help>
+    </div>}
     <MemoryApps />
     {empty && empty.attempt !== latest?.attempt && <div className="diagnostic-error" role="status">
       <p>最後に文字にならなかった録音 · 試行 {empty.attempt}</p>
@@ -524,6 +539,7 @@ export function DiagnosticsPanel({ snapshot }: { snapshot: DiagnosticsSnapshot |
         {latest.stream_rescued ? `（うち ${latest.stream_rescued} 区間は丁寧な方法で認識し直し）` : ""}</p>}
       {latest.compose_reference_chars != null && <p className="detail">作文モード: {latest.compose_reference_chars > 0 ? `コピーした文章 ${latest.compose_reference_chars} 字を参考に作文` : "参考の文章なし（話した依頼だけで作文）"}{latest.compose_revision ? "・直前の文章も渡して直しに対応" : ""}</p>}
       {latest.topic_passes ? <p className="detail">話題の手がかり: {latest.topic_passes} 区間を、用語集の同じ話題の用語を手がかりに認識し直し</p> : null}
+      {latest.echo_checks?.checked ? <p className="detail">前の文と同じ言葉が出た区間: {echoText(latest.echo_checks)}</p> : null}
       {latest.stream_failure && <p className="detail">話しながらの認識をやめた理由: {streamFailureLabels[latest.stream_failure] ?? latest.stream_failure}（録音全体をまとめて処理）</p>}
       {latest.subtitle_tail_removed && <p className="detail">文末の決まり文句（「ご視聴ありがとうございました」など、話していない作り話）を取り除きました</p>}
       {latest.repeats_collapsed && <p className="detail">同じ言葉が何度も続けて書かれた部分（認識の暴走）を1回にまとめました</p>}

@@ -353,6 +353,9 @@ pub struct AttemptReport {
     pub stream_failure: Option<String>,
     /// Parts (while speaking and the rest) recognized again with the glossary topic's terms.
     pub topic_passes: Option<usize>,
+    /// Parts recognized while speaking and the rest: checked for words copied from the
+    /// earlier text (None: not recognized while speaking).
+    pub echo_checks: Option<EchoChecks>,
     /// Compose mode: characters of copied reference text used (0: none). None: not compose.
     pub compose_reference_chars: Option<usize>,
     /// Compose mode: the text composed just before was offered for revision.
@@ -613,6 +616,8 @@ pub struct DiagnosticsSnapshot {
     /// Local-model punctuation requests and what became of them, kept across restarts
     /// (2026-12-13: to see where 。 is lost when the AI is chosen).
     pub punctuation: PunctuationStats,
+    /// Words copied from the earlier text, kept across restarts (from 0.3.29).
+    pub echo: EchoStats,
     /// Counts and duration statistics since start. No per-attempt records or text.
     pub summary: SessionSummary,
     /// The history file could not be read or written (None: fine).
@@ -723,6 +728,43 @@ pub struct SlowRecord {
     /// The longest time between two audio callbacks (ms, from 0.3.28).
     #[serde(default)]
     pub callback_wait_ms: Option<u64>,
+    /// Parts recognized again without the earlier text (from 0.3.29).
+    #[serde(default)]
+    pub echo_checks: Option<EchoChecks>,
+}
+
+/// Parts whose text shared a phrase with the text before it, so they were recognized
+/// again without that text: Whisper sometimes copies its context instead of hearing it
+/// (the user's report of 2026-12-25). Counts only, never text.
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct EchoChecks {
+    #[serde(default)]
+    pub checked: u64,
+    /// Of those, parts where the phrase was gone without the context: replaced.
+    #[serde(default)]
+    pub replaced: u64,
+}
+
+impl EchoChecks {
+    pub fn add(&mut self, other: EchoChecks) {
+        self.checked += other.checked;
+        self.replaced += other.replaced;
+    }
+}
+
+/// EchoChecks summed over recordings, kept across restarts.
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct EchoStats {
+    /// When counting began (Unix seconds; 0: nothing counted yet).
+    #[serde(default)]
+    pub since: u64,
+    /// Recordings recognized while speaking.
+    #[serde(default)]
+    pub recordings: u64,
+    #[serde(default)]
+    pub checks: EchoChecks,
 }
 
 /// How giving Esc back before input went (review 2026-12-10, C3-02). Input still goes
@@ -972,6 +1014,7 @@ struct History {
     gaps: GapStats,
     escape: EscapeStats,
     punctuation: PunctuationStats,
+    echo: EchoStats,
 }
 
 /// The file as read: each record on its own, so one a later version changed (a renamed
@@ -990,6 +1033,8 @@ struct StoredHistory {
     escape: Option<serde_json::Value>,
     #[serde(default)]
     punctuation: Option<serde_json::Value>,
+    #[serde(default)]
+    echo: Option<serde_json::Value>,
 }
 
 /// Read the history file. Ok(None): there is none yet. Err: it is there but cannot be used.
@@ -1023,6 +1068,10 @@ fn read_history(path: &std::path::Path) -> Result<Option<History>, ReadProblem> 
             .unwrap_or_default(),
         punctuation: stored
             .punctuation
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default(),
+        echo: stored
+            .echo
             .and_then(|value| serde_json::from_value(value).ok())
             .unwrap_or_default(),
     }))
@@ -1161,6 +1210,7 @@ impl DiagnosticsStore {
         snapshot.gaps = history.gaps;
         snapshot.escape = history.escape;
         snapshot.punctuation = history.punctuation;
+        snapshot.echo = history.echo;
         for record in &mut snapshot.recent_errors {
             record.earlier_run = true;
         }
@@ -1302,6 +1352,14 @@ impl DiagnosticsStore {
             stats.recordings += 1;
             stats.calls.add(calls);
         }
+        if let Some(checks) = report.echo_checks {
+            let stats = &mut state.snapshot.echo;
+            if stats.since == 0 {
+                stats.since = now;
+            }
+            stats.recordings += 1;
+            stats.checks.add(checks);
+        }
         if let (true, Some(ms)) = (delivered, report.timings.stop_to_complete_ms) {
             if ms >= SLOW_MS {
                 push_recent(
@@ -1339,6 +1397,7 @@ impl DiagnosticsStore {
                         stopped_during: report.stopped_during,
                         stop_waits: report.stop_waits,
                         callback_wait_ms: report.callback_wait_ms,
+                        echo_checks: report.echo_checks,
                     },
                 );
             }
@@ -1389,6 +1448,7 @@ impl StoreState {
             gaps: self.snapshot.gaps,
             escape: self.snapshot.escape,
             punctuation: self.snapshot.punctuation,
+            echo: self.snapshot.echo,
         };
         let bytes = serde_json::to_vec_pretty(&history).ok()?;
         Some((self.snapshot.revision, path, bytes))
@@ -1435,6 +1495,7 @@ impl SessionMetrics {
                 stream_rescued: None,
                 stream_failure: None,
                 topic_passes: None,
+                echo_checks: None,
                 compose_reference_chars: None,
                 compose_revision: None,
                 cloud_drafts: None,
@@ -1575,8 +1636,8 @@ mod tests {
         assert_eq!(state.revision, 21);
         let json = serde_json::to_value(store.snapshot()).unwrap();
         // revision, latest, last_error, last_empty, recent_errors, recent_slow, gaps, escape,
-        // punctuation, summary, history_problem
-        assert_eq!(json.as_object().unwrap().len(), 11);
+        // punctuation, echo, summary, history_problem
+        assert_eq!(json.as_object().unwrap().len(), 12);
         assert!(state.last_empty.is_none());
         assert!(json.get("history").is_none());
         assert_eq!(state.summary.attempts, 20);
@@ -1673,6 +1734,47 @@ mod tests {
         let older = DiagnosticsStore::with_history(path.clone()).snapshot();
         let _ = std::fs::remove_file(&path);
         assert_eq!(older.punctuation, PunctuationStats::default());
+    }
+
+    #[test]
+    fn copied_words_are_counted_and_survive_a_restart_with_the_slow_record() {
+        let path = std::env::temp_dir().join(format!("vw-history-{}.json", Uuid::new_v4()));
+        let store = DiagnosticsStore::with_history(path.clone());
+        let mut checks = EchoChecks {
+            checked: 1,
+            replaced: 1,
+        };
+        checks.add(EchoChecks {
+            checked: 1,
+            replaced: 0,
+        });
+        for (attempt, ms, echo) in [
+            (1, 3_000, Some(checks)),
+            (2, 700, Some(EchoChecks::default())),
+            // Not recognized while speaking: not counted.
+            (3, 700, None),
+        ] {
+            let mut report = SessionMetrics::new(
+                Uuid::new_v4(),
+                attempt,
+                DiagnosticModel::Standard,
+                Instant::now(),
+            )
+            .finish(Outcome::SentUnverified);
+            report.timings.stop_to_complete_ms = Some(ms);
+            report.echo_checks = echo;
+            store.completed(report);
+        }
+        let restarted = DiagnosticsStore::with_history(path.clone()).snapshot();
+        assert!(restarted.echo.since > 0);
+        assert_eq!(restarted.echo.recordings, 2);
+        assert_eq!(restarted.echo.checks, checks);
+        assert_eq!(restarted.recent_slow[0].echo_checks, Some(checks));
+        // A file from before the counts starts them at zero.
+        std::fs::write(&path, br#"{"schema_version":1,"errors":[],"slow":[]}"#).unwrap();
+        let older = DiagnosticsStore::with_history(path.clone()).snapshot();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(older.echo, EchoStats::default());
     }
 
     #[test]

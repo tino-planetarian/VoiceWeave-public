@@ -34,8 +34,8 @@ const settings = {
 };
 
 const replies: Record<string, unknown> = {
-  "plugin:app|version": "0.3.28",
-  probe_worker: { version: "0.3.28" },
+  "plugin:app|version": "0.3.29",
+  probe_worker: { version: "0.3.29" },
   get_settings: { settings, recovered: false },
   hotkey_status: { record: true, repaste: true, polish: scene === "polish", compose: scene === "polish", english: false },
   development_build: false, input_probe_enabled: false, capture_probe_enabled: true,
@@ -47,7 +47,7 @@ const replies: Record<string, unknown> = {
     { preset: "accurate", files_present: false, location: null },
     { preset: "parakeet-ja", files_present: false, location: null },
   ],
-  update_status: { current: "0.3.28", newer: params.get("newer") },
+  update_status: { current: "0.3.29", newer: params.get("newer") },
   autostart_status: { supported: true, registered: false },
   list_input_devices: [{ id: "mic", name: "マイク (USB Audio Device)", is_default: true }],
   model_setup_status: { installing: false },

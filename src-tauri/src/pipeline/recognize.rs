@@ -392,6 +392,7 @@ pub(super) async fn recognize_cloud_first(
                     ..Default::default()
                 },
                 topic_pass: false,
+                echo: Default::default(),
             })),
             Some(model),
             None,

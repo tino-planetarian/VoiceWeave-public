@@ -115,6 +115,20 @@ test('local-AI punctuation requests are shown and copied as counts only', () => 
   assert.match(copied, /AIの句読点: 頼んだ部分 5/);
 });
 
+test('words copied from the earlier text are shown and copied as counts only', () => {
+  const echo_checks = { checked: 2, replaced: 1 };
+  const echo = { since: 1765000000, recordings: 40, checks: echo_checks };
+  assert.doesNotMatch(render({ revision: 55, latest, last_error: null }), /前の文と同じ言葉/);
+  const html = render({ revision: 56, latest: { ...latest, echo_checks }, last_error: null, echo });
+  assert.match(html, /前の文と同じ言葉が出た区間: 2 区間を認識し直し、1 区間を差し替え/);
+  assert.match(html, /区間の集計（[^）]*、40 回の録音）: 2 区間を認識し直し/);
+  const copied = component.diagnosticsText({ revision: 57, latest: { ...latest, echo_checks }, last_error: null, echo,
+    recent_slow: [{ at: 1765000000, earlier_run: true, attempt: 3, model: "standard", stop_to_complete_ms: 4000, echo_checks }] });
+  assert.match(copied, /区間の集計/);
+  assert.match(copied, /前の文と同じ言葉が出た区間: 2 区間/);
+  assert.match(copied, /前の文と同じ言葉: 2 区間/);
+});
+
 test('the two local-AI punctuation steps show their time and the model loading', () => {
   const one = { asked: 1, used: 1, changed: 0, late: 0, failed: 0 };
   const steps = { fill: { ms: 4100, load_ms: 2300, calls: one, commas: 3, stops: 1 }, judge: { ms: 400, load_ms: 20, calls: one, commas: -2, stops: 2 } };

@@ -2,6 +2,7 @@
 import type { CloudError } from "./CloudError";
 import type { CloudTrace } from "./CloudTrace";
 import type { DiagnosticModel } from "./DiagnosticModel";
+import type { EchoChecks } from "./EchoChecks";
 import type { FallbackReason } from "./FallbackReason";
 import type { GpuMemory } from "./GpuMemory";
 import type { LocalModelKind } from "./LocalModelKind";
@@ -66,4 +67,8 @@ handoff_ms: number | null, stopped_during: StopDuring | null, stop_waits: StopWa
 /**
  * The longest time between two audio callbacks (ms, from 0.3.28).
  */
-callback_wait_ms: number | null, };
+callback_wait_ms: number | null, 
+/**
+ * Parts recognized again without the earlier text (from 0.3.29).
+ */
+echo_checks: EchoChecks | null, };

@@ -53,6 +53,8 @@ pub struct TranscriptionResult {
     pub timings: WorkerTimings,
     /// Recognized again with the glossary topic's terms (worker `topics.py`).
     pub topic_pass: bool,
+    /// Recognized again without the earlier text (worker `echo.py`).
+    pub echo: crate::diagnostics::EchoChecks,
 }
 
 /// One step of recognition while speaking.
@@ -66,6 +68,8 @@ pub struct StreamStep {
     pub reject: Option<String>,
     /// Recognized again with the glossary topic's terms.
     pub topic_pass: bool,
+    /// Recognized again without the earlier text.
+    pub echo: crate::diagnostics::EchoChecks,
 }
 
 /// Whether the worker used the topic second pass ("topic_terms" above zero).
@@ -74,6 +78,15 @@ fn topic_pass(response: &Value) -> bool {
         .get("topic_terms")
         .and_then(Value::as_u64)
         .is_some_and(|count| count > 0)
+}
+
+/// Whether the worker checked for words copied from the earlier text, and replaced them.
+fn echo(response: &Value) -> crate::diagnostics::EchoChecks {
+    let answer = response.get("echo").and_then(Value::as_str);
+    crate::diagnostics::EchoChecks {
+        checked: u64::from(matches!(answer, Some("kept" | "replaced"))),
+        replaced: u64::from(answer == Some("replaced")),
+    }
 }
 
 fn audio_payload(samples: &[f32]) -> Result<Vec<u8>, WorkerError> {
@@ -585,6 +598,7 @@ impl Worker {
             text,
             timings: WorkerTimings::from_response(&response),
             topic_pass: topic_pass(&response),
+            echo: echo(&response),
         })
     }
 
@@ -633,6 +647,7 @@ impl Worker {
                 .and_then(Value::as_str)
                 .map(str::to_owned),
             topic_pass: topic_pass(&response),
+            echo: echo(&response),
         })
     }
 

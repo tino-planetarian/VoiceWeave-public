@@ -47,6 +47,7 @@ ALLOWED_DIRS = ("src/", "src-tauri/", "worker/", "manual/", "scripts/")
 EXCLUDED_FILES = {
     # Field-specific evaluation data and the scripts that read it.
     "scripts/eval/astro_eval_ja.tsv",
+    "scripts/eval/eval-echo.py",
     "scripts/eval/eval-terms.py",
     "scripts/eval/eval-worker-stream.py",
     "scripts/eval/eval-worker-topics.py",
