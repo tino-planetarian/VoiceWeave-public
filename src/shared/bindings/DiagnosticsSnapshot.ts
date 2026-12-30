@@ -8,6 +8,7 @@ import type { FailureReport } from "./FailureReport";
 import type { GapStats } from "./GapStats";
 import type { HistoryProblem } from "./HistoryProblem";
 import type { PunctuationStats } from "./PunctuationStats";
+import type { ReplyStats } from "./ReplyStats";
 import type { SessionSummary } from "./SessionSummary";
 import type { SlowRecord } from "./SlowRecord";
 
@@ -42,6 +43,10 @@ punctuation: PunctuationStats,
  * Words copied from the earlier text, kept across restarts (from 0.3.29).
  */
 echo: EchoStats, 
+/**
+ * Replies at the end checked against the audio, kept across restarts (from 0.3.31).
+ */
+replies: ReplyStats, 
 /**
  * Counts and duration statistics since start. No per-attempt records or text.
  */

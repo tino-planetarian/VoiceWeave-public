@@ -40,6 +40,6 @@ def test_silent_parts_are_empty_and_untrusted_parts_are_rejected(monkeypatch):
         monkeypatch.setattr(whisper, "transcribe_short_window", lambda *_a, **_k: result)
         return whisper.recognize_part(None, np.zeros(16_000 * 4, dtype=np.float32), "文脈")
 
-    assert answer(None, {"reject": "no_speech"}) == ("", None)
-    assert answer(None, {"reject": "repeat"}) == ("", "repeat")
-    assert answer(" 前半です。", {}) == ("前半です。", None)
+    assert answer(None, {"reject": "no_speech"}) == ("", None, None)
+    assert answer(None, {"reject": "repeat"}) == ("", "repeat", None)
+    assert answer(" 前半です。", {}) == ("前半です。", None, None)

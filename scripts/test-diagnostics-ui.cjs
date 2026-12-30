@@ -115,6 +115,19 @@ test('words copied from the earlier text are shown and copied as counts only', (
   assert.match(copied, /前の文と同じ言葉: 2 区間/);
 });
 
+test('replies checked at the end are shown and copied as counts only', () => {
+  const reply_checks = { checked: 3, removed: 2 };
+  const replies = { since: 1765000000, checks: reply_checks };
+  assert.doesNotMatch(render({ revision: 58, latest, last_error: null }), /返事/);
+  const snapshot = { revision: 59, latest: { ...latest, reply_checks }, last_error: null, replies,
+    recent_slow: [{ at: 1765000000, earlier_run: true, attempt: 3, model: "standard", stop_to_complete_ms: 4000, reply_checks }] };
+  for (const shown of [render(snapshot), diagnosticsText(snapshot)]) {
+    assert.match(shown, /文末の返事・決まり文句: 3 回調べ、2 回消した/);
+    assert.match(shown, /文末の返事・決まり文句の集計（[^）]*）: 3 回調べ/);
+  }
+  assert.match(diagnosticsText(snapshot), /文末の返事・決まり文句: 3 回調べ/);
+});
+
 test('the two local-AI punctuation steps show their time and the model loading', () => {
   const one = { asked: 1, used: 1, changed: 0, late: 0, failed: 0 };
   const steps = { fill: { ms: 4100, load_ms: 2300, calls: one, commas: 3, stops: 1 }, judge: { ms: 400, load_ms: 20, calls: one, commas: -2, stops: 2 } };

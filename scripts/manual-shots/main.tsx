@@ -13,10 +13,37 @@ const overlay = params.get("overlay");
 mockWindows(overlay ? "recording-overlay" : "main");
 
 const fresh = scene === "fresh";
+const inCloud = params.get("mode") === "cloud";
+const keys = params.get("keys") === "1";
+// Made-up numbers for the diagnostics tab.
+const at = (minutes: number) => 1766900000 - minutes * 60;
+const timings = {
+  capture_start_ms: 62, audio_duration_ms: 18400, stop_queue_ms: 3, stream_stop_ms: 21, conversion_ms: 9, worker_roundtrip_ms: 512,
+  worker_total_ms: 498, worker_frontend_ms: 41, worker_decode_ms: 433, retry_ms: null, processing_ms: 14, delivery_ms: 88,
+  stop_to_complete_ms: 742, polish_ms: null, punctuation_ms: null, handoff_ms: 6,
+};
+const measured = {
+  revision: 5,
+  latest: {
+    attempt: 12, model: "standard", outcome: "sent_unverified", timings, startup_xruns: 0, capture_callbacks: 1840, input_frames: 883200,
+    recognition_path: "short", fallback_reason: null, device: "cuda", gpu: { used_mb: 2150, total_mb: 6144, ollama: false, other_programs: 1 },
+    loudness: { peak_db: -8, voiced_ms: 15200, audio_ms: 18400 }, fillers_removed: 2, paragraph_breaks: 1, stream_parts: 3, stream_rescued: 0,
+    memory_start: { load_percent: 48, available_mb: 21000, commit_percent: 55, commit_free_mb: 26000 }, callback_wait_ms: 12,
+  },
+  last_error: null, last_empty: null,
+  recent_errors: [{ at: at(900), earlier_run: true, report: { attempt: 4, stage: "capture_stop", code: "audio_too_short", backend_kind: null, fault_position: null,
+    memory: { load_percent: 52, available_mb: 19000, commit_percent: 57, commit_free_mb: 24000 }, gpu: null, cloud_fallback: null, cloud_attempts: null, peak: null, memory_hold: null } }],
+  recent_slow: [{ at: at(300), earlier_run: true, attempt: 7, model: "standard", stop_to_complete_ms: 2310, audio_ms: 24100, worker_ms: 610, path: "short", polish_ms: 1540 }],
+  gaps: { since: at(20000), bands: [{ recordings: 210, start_gaps: 4, mid_gaps: 1, start_failures: 0, other_faults: 0 }, { recordings: 18, start_gaps: 1, mid_gaps: 0, start_failures: 0, other_faults: 0 }, { recordings: 3, start_gaps: 0, mid_gaps: 1, start_failures: 0, other_faults: 0 }], faults_since: at(20000) },
+  replies: { since: at(4000), checks: { checked: 6, removed: 1 } }, echo: { since: at(4000), recordings: 80, checks: { checked: 2, replaced: 1 } },
+  summary: { attempts: 12, delivered: 11, failed: 0, empty: 1, fast_path: 11, fallback: 1, full_path: 0, fallback_reasons: [{ reason: "low_confidence", count: 1 }],
+    stop_to_complete: { count: 11, median_ms: 760, p90_ms: 1480, max_ms: 2310 }, cloud: [] },
+  history_problem: null,
+};
 const settings: Settings = {
   schema_version: 1, revision: 1,
   shortcuts: { record: "F8", repaste: "Ctrl+Alt+V", english_enabled: false, english: "Shift+F8" },
-  recognition: { preset: "standard", mode: "local", cloud_hints: false },
+  recognition: { preset: "standard", mode: inCloud ? "cloud" : "local", cloud_hints: false },
   input_device: { kind: "system_default" }, autostart: false,
   dictionary: {
     entries: [
@@ -41,8 +68,8 @@ const engine: EngineStatus = {
 };
 
 const replies: Record<string, unknown> = {
-  "plugin:app|version": "0.3.30",
-  probe_worker: { version: "0.3.30" },
+  "plugin:app|version": "0.3.33",
+  probe_worker: { version: "0.3.33" },
   get_settings: { settings, recovered: false },
   hotkey_status: { record: true, repaste: true, polish: scene === "polish", compose: scene === "polish", english: false },
   development_build: false, input_probe_enabled: false, capture_probe_enabled: true,
@@ -53,13 +80,13 @@ const replies: Record<string, unknown> = {
     { preset: "accurate", files_present: false, location: null },
     { preset: "parakeet-ja", files_present: false, location: null },
   ],
-  update_status: { current: "0.3.30", newer: params.get("newer") },
+  update_status: { current: "0.3.33", newer: params.get("newer") },
   autostart_status: { supported: true, registered: false },
   list_input_devices: [{ id: "mic", name: "マイク (USB Audio Device)", is_default: true }],
   model_setup_status: { installing: false },
-  diagnostics_snapshot: { revision: 0, latest: null, last_error: null },
-  nvidia_gpu_present: true,
-  api_key_status: { openai: false, anthropic: false, groq: false },
+  diagnostics_snapshot: params.get("data") === "1" ? measured : { revision: 0, latest: null, last_error: null },
+  nvidia_gpu_present: params.get("gpu") !== "none",
+  api_key_status: { openai: keys, anthropic: false, groq: keys },
   ollama_status: { state: "ready", models: ["qwen2.5:7b", "gemma3:4b"] },
   polish_models: ["qwen2.5:7b", "gemma3:4b"],
   dictionary_candidates: [], screen_word_candidates: [],

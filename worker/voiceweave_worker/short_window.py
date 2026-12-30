@@ -8,6 +8,7 @@ runs the normal full-window transcription. Nothing here stores audio or text.
 from __future__ import annotations
 
 import zlib
+from dataclasses import dataclass
 
 SAMPLE_RATE = 16_000
 FRAMES_PER_SECOND = 100
@@ -24,6 +25,15 @@ REPEAT_MIN_CHARS = 8
 # invented text (2026-10-06: two kotoba-whisper outputs at 15-16, every correct output
 # of 180 synthetic recordings, including very fast speech, at 11.7 or less).
 DENSE_CHARS_PER_SECOND = 14.0
+
+
+@dataclass
+class Heard:
+    """What the encoder made of some speech. The encoder is the slow part, so a later question
+    about the same audio (`replies`) starts from here."""
+    speech: object
+    encoded: object
+    frames: int
 
 
 def _compression_ratio(text: str) -> float:
@@ -94,17 +104,28 @@ def _speech_only(audio):
     return speech if len(speech) else None
 
 
+def window_features(model, speech, min_frames: int = 1500, pad_frames: int = 100):
+    """(features, frame count) of a window as long as the speech, at least 15 s, at most 30 s."""
+    import numpy as np
+
+    features = model.feature_extractor(speech)
+    frames = min(3000, max(min_frames, features.shape[1] + pad_frames))
+    frames += frames % 2  # the encoder halves the frame count
+    if features.shape[1] < frames:
+        features = np.pad(features, ((0, 0), (0, frames - features.shape[1])))
+    return np.ascontiguousarray(features[:, :frames], dtype=np.float32), frames
+
+
 def transcribe_short_window(model, audio, *, beam_size: int, initial_prompt: str | None,
                             pad_frames: int = 100, min_frames: int = 1500,
                             max_audio_seconds: float = 25.0):
     """Return (text, details), or (None, {"reject": code}) to request the full path.
 
-    The reject code is one fixed word so diagnostics can say why, without any text.
+    The reject code is one fixed word so diagnostics can say why, without any text. With a
+    text, details["heard"] keeps the encoded speech.
     """
     import time
 
-    import ctranslate2
-    import numpy as np
     from faster_whisper.tokenizer import Tokenizer
 
     started = time.perf_counter()
@@ -118,13 +139,7 @@ def transcribe_short_window(model, audio, *, beam_size: int, initial_prompt: str
         return None, {"reject": "no_speech"}
     audio = speech
     seconds = len(audio) / SAMPLE_RATE
-    features = model.feature_extractor(audio)
-    natural = features.shape[1]
-    frames = min(3000, max(min_frames, natural + pad_frames))
-    frames += frames % 2  # the encoder halves the frame count
-    if features.shape[1] < frames:
-        features = np.pad(features, ((0, 0), (0, frames - features.shape[1])))
-    features = np.ascontiguousarray(features[None, :, :frames], dtype=np.float32)
+    features, frames = window_features(model, audio, min_frames, pad_frames)
 
     tokenizer = Tokenizer(model.hf_tokenizer, model.model.is_multilingual,
                           task="transcribe", language="ja")
@@ -137,8 +152,9 @@ def transcribe_short_window(model, audio, *, beam_size: int, initial_prompt: str
     prepared = time.perf_counter()
     budget = int(seconds * TOKENS_PER_SECOND_LIMIT) + 20
     max_length = min(448, len(prompt) + budget)
+    encoded = model.encode(features)
     result = model.model.generate(
-        ctranslate2.StorageView.from_array(features), [prompt], beam_size=beam_size,
+        encoded, [prompt], beam_size=beam_size,
         max_length=max_length, return_scores=True, return_no_speech_prob=True,
         suppress_blank=True, suppress_tokens=[-1],
     )[0]
@@ -161,6 +177,7 @@ def transcribe_short_window(model, audio, *, beam_size: int, initial_prompt: str
     if reject is not None:
         return None, {"reject": reject}
     return text, {
+        "heard": Heard(audio, encoded, frames),
         "window_frames": frames,
         "prepare_ms": round((prepared - started) * 1000),
         "generate_ms": round((generated - prepared) * 1000),

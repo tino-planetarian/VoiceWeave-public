@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type KeyboardEvent } from "react";
 import type { RecognitionPlace } from "../state/useSettings";
 import { GroqKey, useGroqKey } from "./GroqKey";
 
@@ -38,16 +38,23 @@ export function RecognitionMode({ value, disabled, onSwitch }: {
     }
   }
 
-  return <section className="panel mode-switch" aria-labelledby="mode-title">
-    <p className="mode-eyebrow">大元の切り替え · PCごとに一度決めれば、ふだんは変えません</p>
+  /** The arrow keys only move between the two cards: choosing one asks first, so it takes a press. */
+  const moveFocus = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!event.key.startsWith("Arrow")) return;
+    event.preventDefault();
+    [...event.currentTarget.querySelectorAll("button")].find((card) => card !== document.activeElement)?.focus();
+  };
+
+  return <section className="group mode-switch" aria-labelledby="mode-title">
     <h2 id="mode-title">認識の方式</h2>
-    <div className="mode-cards" role="radiogroup" aria-labelledby="mode-title">
+    <p className="detail">大元の切り替え · PCごとに一度決めれば、ふだんは変えません</p>
+    <div className="mode-cards" role="radiogroup" aria-labelledby="mode-title" onKeyDown={moveFocus}>
       {modes.map((mode) => <button key={mode.id} type="button" role="radio" aria-checked={value === mode.id}
+        id={`mode-${mode.id}`} tabIndex={value === mode.id ? 0 : -1}
         className={value === mode.id ? "mode-card selected" : "mode-card"}
-        disabled={disabled || switching || value === mode.id}
-        onClick={() => setAsking(mode.id)}>
-        <span className="mode-state">{value === mode.id ? "● 使用中" : "切り替える"}</span>
-        <span className="mode-title">{mode.title}</span>
+        disabled={disabled || switching}
+        onClick={() => setAsking(value === mode.id ? null : mode.id)}>
+        <span className="mode-title">{mode.title}<span className="mode-state">{value === mode.id ? "使用中" : "切り替える"}</span></span>
         <span className="mode-points">{mode.points.map((point) => <span key={point}>{point}</span>)}</span>
       </button>)}
     </div>
@@ -65,12 +72,15 @@ export function RecognitionMode({ value, disabled, onSwitch }: {
         <li>声はこのPCの外に出なくなります。</li>
         <li>このPCの認識モデルを読み込みます（GPUのないPCでは数十秒かかります）。</li>
       </ul>}
-      <div className="alias-row">
+      <div className="actions">
         <button type="button" className="primary" disabled={switching} onClick={() => void confirm()}>
           {switching ? "切り替え中…" : "切り替える"}</button>
-        <button type="button" disabled={switching} onClick={() => setAsking(null)}>やめる</button>
+        <button type="button" autoFocus disabled={switching} onClick={() => {
+          setAsking(null);
+          document.getElementById(`mode-${asking}`)?.focus();
+        }}>やめる</button>
       </div>
     </div>}
-    {value === "cloud" && <GroqKey {...groq} />}
+    {value === "cloud" && <div className="card"><GroqKey {...groq} /></div>}
   </section>;
 }

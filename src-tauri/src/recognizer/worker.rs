@@ -79,6 +79,27 @@ impl EchoChecks {
     }
 }
 
+/// Texts that ended in stock words (repeated "はい。", a lone "お願いします。"), checked against
+/// the audio: Whisper sometimes writes them where nobody spoke (the user's reports of
+/// 2026-12-25 and 26).
+/// Counts only, never text.
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct ReplyChecks {
+    #[serde(default)]
+    pub checked: u64,
+    /// Of those, replies the audio did not hold: removed.
+    #[serde(default)]
+    pub removed: u64,
+}
+
+impl ReplyChecks {
+    pub fn add(&mut self, other: ReplyChecks) {
+        self.checked += other.checked;
+        self.removed += other.removed;
+    }
+}
+
 pub struct TranscriptionResult {
     pub text: String,
     pub timings: WorkerTimings,
@@ -86,6 +107,8 @@ pub struct TranscriptionResult {
     pub topic_pass: bool,
     /// Recognized again without the earlier text (worker `echo.py`).
     pub echo: EchoChecks,
+    /// Replies at the end checked against the audio (worker `replies.py`).
+    pub replies: ReplyChecks,
 }
 
 /// One step of recognition while speaking.
@@ -101,6 +124,8 @@ pub struct StreamStep {
     pub topic_pass: bool,
     /// Recognized again without the earlier text.
     pub echo: EchoChecks,
+    /// Replies at the end checked against the audio.
+    pub replies: ReplyChecks,
 }
 
 /// Whether the worker used the topic second pass ("topic_terms" above zero).
@@ -117,6 +142,15 @@ fn echo(response: &Value) -> EchoChecks {
     EchoChecks {
         checked: u64::from(matches!(answer, Some("kept" | "replaced"))),
         replaced: u64::from(answer == Some("replaced")),
+    }
+}
+
+/// Whether the worker checked replies at the end of the text, and removed them.
+fn replies(response: &Value) -> ReplyChecks {
+    let answer = response.get("replies").and_then(Value::as_str);
+    ReplyChecks {
+        checked: u64::from(matches!(answer, Some("kept" | "removed"))),
+        removed: u64::from(answer == Some("removed")),
     }
 }
 
@@ -631,6 +665,7 @@ impl Worker {
             timings: WorkerTimings::from_response(&response),
             topic_pass: topic_pass(&response),
             echo: echo(&response),
+            replies: replies(&response),
         })
     }
 
@@ -680,6 +715,7 @@ impl Worker {
                 .map(str::to_owned),
             topic_pass: topic_pass(&response),
             echo: echo(&response),
+            replies: replies(&response),
         })
     }
 

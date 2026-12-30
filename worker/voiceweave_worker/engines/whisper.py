@@ -2,7 +2,8 @@
 
 A recording goes through the fast path first (`short_window`), then, on any doubt, through
 the full one. A second pass follows in two cases: with the terms of a topic the text names
-(`topics`), and without the earlier text when words of it came back (`echo`).
+(`topics`), and without the earlier text when words of it came back (`echo`). Stock words at
+the end are checked against the audio (`replies`).
 """
 from __future__ import annotations
 
@@ -11,9 +12,10 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from voiceweave_worker import replies
 from voiceweave_worker.echo import may_echo, replaces
 from voiceweave_worker.hints import Hints
-from voiceweave_worker.short_window import transcribe_short_window
+from voiceweave_worker.short_window import Heard, transcribe_short_window
 from voiceweave_worker.streaming import find_cut
 from voiceweave_worker.timing import milliseconds_since, transcribe_measured
 
@@ -34,6 +36,8 @@ class Pass:
     timings: dict[str, int]
     # Why the fast path was in doubt, as one fixed word.
     doubt: dict[str, str] = field(default_factory=dict)
+    # The encoded audio, from the fast path only.
+    heard: Heard | None = None
 
 
 class WhisperEngine:
@@ -87,8 +91,11 @@ class WhisperEngine:
             else:
                 echo = {"echo": "kept"}
             timings = {"elapsed_ms": milliseconds_since(started)}
-        return {"raw_text": best.text, "language": best.language, "recognition_path": best.path,
-                "topic_terms": len(terms), **best.doubt, **echo, **timings}
+        text, tail = replies.check(self._model, audio, best.text, best.heard)
+        if tail:
+            timings = {"elapsed_ms": milliseconds_since(started)}
+        return {"raw_text": text, "language": best.language, "recognition_path": best.path,
+                "topic_terms": len(terms), "replies": tail, **best.doubt, **echo, **timings}
 
     def _recognize(self, audio, prompt: str | None, beam_size: int, fast: bool) -> Pass:
         started = time.perf_counter()
@@ -107,7 +114,7 @@ class WhisperEngine:
                 "elapsed_ms": milliseconds_since(started),
                 "frontend_ms": details["prepare_ms"],
                 "decode_ms": details["generate_ms"],
-            })
+            }, heard=details.get("heard"))
         text, info, _ = transcribe_measured(
             self._model, audio, beam_size=beam_size, initial_prompt=prompt)
         # The total includes the abandoned fast attempt; the full path's parts would no
@@ -128,21 +135,21 @@ class WhisperEngine:
     def stream_step(self, audio, hints: Hints) -> dict:
         started = time.perf_counter()
         cut = find_cut(audio)
-        text, reject, terms, echo = "", None, [], None
+        text, reject, terms, echo, tail = "", None, [], None, None
         if cut is not None:
             part = audio[:cut]
-            text, reject = recognize_part(self._model, part, hints.prompt())
+            text, reject, heard = recognize_part(self._model, part, hints.prompt())
             # A second pass with the topic's terms when the part names a topic.
             terms = hints.topic_terms(text)
             if terms:
-                again, doubt = recognize_part(self._model, part, hints.prompt(terms))
+                again, doubt, _ = recognize_part(self._model, part, hints.prompt(terms))
                 if doubt is None and again:
                     text = again
                 else:
                     terms = []
             # Words copied from the context instead of heard: once more without it.
             if hints.context and text and may_echo(text, hints.context):
-                again, doubt = recognize_part(self._model, part, hints.without_context())
+                again, doubt, _ = recognize_part(self._model, part, hints.without_context())
                 if doubt is not None:
                     # In doubt without the context too: the app has this part recognized the
                     # careful way ("transcribe", which checks as well).
@@ -151,22 +158,26 @@ class WhisperEngine:
                     text, echo = again, "replaced"
                 else:
                     echo = "kept"
+            if reject is None:
+                text, tail = replies.check(self._model, part, text, heard)
         return {"cut": cut, "text": text, "reject": reject, "topic_terms": len(terms), "echo": echo,
+                "replies": tail,
                 "elapsed_ms": milliseconds_since(started)}
 
 
-def recognize_part(model, part, prompt: str | None) -> tuple[str, str | None]:
-    """(text, reject) of a part spoken so far, by the fast path only. reject: a fixed code when
-    the part could not be trusted (the app then falls back to the whole recording)."""
+def recognize_part(model, part, prompt: str | None) -> tuple[str, str | None, Heard | None]:
+    """(text, reject, the encoded audio) of a part spoken so far, by the fast path only. reject:
+    a fixed code when the part could not be trusted (the app then falls back to the whole
+    recording)."""
     try:
         text, details = transcribe_short_window(model, part, beam_size=1, initial_prompt=prompt)
     except Exception:
-        return "", "exception"
+        return "", "exception", None
     if text is not None:
-        return text.strip(), None
+        return text.strip(), None, details.get("heard")
     reject = details.get("reject", "exception")
     # A part with no speech (only breath or noise) is simply empty.
-    return "", None if reject == "no_speech" else reject
+    return "", None if reject == "no_speech" else reject, None
 
 
 def load(folder: Path, *, device: str, cuda_dir: object, compute_type: str, threads: int) -> WhisperEngine:

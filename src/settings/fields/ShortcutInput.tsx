@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 
 export type KeyPress = {
   code: string;
@@ -52,15 +52,19 @@ type Props = {
   onChange: (value: string) => void;
   /// Called when the field starts or stops waiting for keys.
   onCapture?: (active: boolean) => void;
+  /// Shown under the label: whether the key is registered, or why it cannot be.
+  children?: ReactNode;
 };
 
 /// Press the keys to set the shortcut instead of typing their names.
-export function ShortcutInput({ label, value, disabled, onChange, onCapture }: Props) {
+export function ShortcutInput({ label, value, disabled, onChange, onCapture, children }: Props) {
+  const id = useId();
   const [held, setHeld] = useState("");
-  return <label>
-    {label}
+  return <div className="row key-row">
+    <div className="key-text"><label htmlFor={id}>{label}</label>{children}</div>
     <input
       type="text"
+      id={id}
       className={held ? "shortcut-pending" : undefined}
       value={held ? `${held}…` : value}
       readOnly
@@ -82,5 +86,5 @@ export function ShortcutInput({ label, value, disabled, onChange, onCapture }: P
       }}
       onKeyUp={(event) => setHeld(heldModifiers(event))}
     />
-  </label>;
+  </div>;
 }

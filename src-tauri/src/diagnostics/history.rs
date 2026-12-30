@@ -2,7 +2,7 @@
 //! restarts.
 
 use super::record::{ErrorRecord, SlowRecord};
-use super::stats::{EchoStats, EscapeStats, GapStats, PunctuationStats};
+use super::stats::{EchoStats, EscapeStats, GapStats, PunctuationStats, ReplyStats};
 use crate::clock::unix_now;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -43,6 +43,7 @@ pub(super) struct History {
     pub(super) escape: EscapeStats,
     pub(super) punctuation: PunctuationStats,
     pub(super) echo: EchoStats,
+    pub(super) replies: ReplyStats,
 }
 
 /// The file as read: each record on its own, so one a later version changed (a renamed
@@ -63,6 +64,8 @@ struct StoredHistory {
     punctuation: Option<Value>,
     #[serde(default)]
     echo: Option<Value>,
+    #[serde(default)]
+    replies: Option<Value>,
 }
 
 /// Why a history file was not read.
@@ -100,6 +103,7 @@ fn read(path: &Path) -> Result<Option<History>, ReadProblem> {
         escape: one(stored.escape),
         punctuation: one(stored.punctuation),
         echo: one(stored.echo),
+        replies: one(stored.replies),
     }))
 }
 

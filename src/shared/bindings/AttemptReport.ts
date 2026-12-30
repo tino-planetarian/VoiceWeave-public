@@ -17,6 +17,7 @@ import type { PunctuationCalls } from "./PunctuationCalls";
 import type { PunctuationSteps } from "./PunctuationSteps";
 import type { RecognitionPath } from "./RecognitionPath";
 import type { Recovery } from "./Recovery";
+import type { ReplyChecks } from "./ReplyChecks";
 import type { StopDuring } from "./StopDuring";
 import type { StopWaits } from "./StopWaits";
 import type { Timings } from "./Timings";
@@ -89,6 +90,10 @@ topic_passes: number | null,
  * earlier text (None: not recognized while speaking).
  */
 echo_checks: EchoChecks | null, 
+/**
+ * Repeated short replies at the end, checked against the audio.
+ */
+reply_checks: ReplyChecks | null, 
 /**
  * Compose mode: characters of copied reference text used (0: none). None: not compose.
  */

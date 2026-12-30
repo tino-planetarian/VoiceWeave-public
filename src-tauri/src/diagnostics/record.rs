@@ -7,7 +7,7 @@ use crate::cloud::{CloudError, CloudTrace};
 use crate::gpu::GpuMemory;
 use crate::memory::MemoryState;
 use crate::punctuation::{PunctuationCalls, PunctuationSteps};
-use crate::recognizer::worker::{EchoChecks, FallbackReason, RecognitionPath};
+use crate::recognizer::worker::{EchoChecks, FallbackReason, RecognitionPath, ReplyChecks};
 use serde::{Deserialize, Serialize};
 
 /// From stop to text this long (or longer) counts as slow.
@@ -93,6 +93,9 @@ pub struct SlowRecord {
     /// Parts recognized again without the earlier text (from 0.3.29).
     #[serde(default)]
     pub echo_checks: Option<EchoChecks>,
+    /// Repeated short replies at the end, checked against the audio (from 0.3.31).
+    #[serde(default)]
+    pub reply_checks: Option<ReplyChecks>,
 }
 
 impl ErrorRecord {
@@ -145,6 +148,7 @@ impl SlowRecord {
             stop_waits: report.stop_waits,
             callback_wait_ms: report.callback_wait_ms,
             echo_checks: report.echo_checks,
+            reply_checks: report.reply_checks,
         })
     }
 }

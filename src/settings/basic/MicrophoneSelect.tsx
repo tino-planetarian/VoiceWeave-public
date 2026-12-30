@@ -19,10 +19,9 @@ export function MicrophoneSelect({ value, microphones, disabled, onChange, onRef
   const selected = value.kind === "endpoint" ? value.id : DEFAULT;
   const missing = value.kind === "endpoint" && microphones !== null
     && !microphones.some((mic) => mic.id === value.id);
-  return <div className="microphone-select">
-    <label>
-      マイク
-      <select value={selected} disabled={disabled || microphones === null} onChange={(event) => {
+  return <div className="row">
+    <div className="inline">
+      <select aria-label="マイク" value={selected} disabled={disabled || microphones === null} onChange={(event) => {
         const id = event.target.value;
         if (id === DEFAULT) { onChange({ kind: "system_default" }); return; }
         const mic = microphones?.find((candidate) => candidate.id === id);
@@ -33,9 +32,9 @@ export function MicrophoneSelect({ value, microphones, disabled, onChange, onRef
         {missing && value.kind === "endpoint"
           && <option value={value.id}>{value.display_name}（見つかりません）</option>}
       </select>
-    </label>
-    <button type="button" disabled={disabled} onClick={onRefresh}>一覧を更新</button>
+      <button type="button" disabled={disabled} onClick={onRefresh}>一覧を更新</button>
+    </div>
     {microphones === null && <p className="detail">マイクの一覧を確認中…</p>}
-    {missing && <p className="detail">選択したマイクが見つかりません。接続されるまでは、Windowsの既定のマイクで録音します。</p>}
+    {missing && <p className="detail warning">選択したマイクが見つかりません。接続されるまでは、Windowsの既定のマイクで録音します。</p>}
   </div>;
 }

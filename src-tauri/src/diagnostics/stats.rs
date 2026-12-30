@@ -5,7 +5,7 @@ use super::codes::{CaptureFault, Outcome};
 use super::report::{AttemptReport, CloudDraft};
 use crate::desktop::hotkeys::EscapeRelease;
 use crate::punctuation::PunctuationCalls;
-use crate::recognizer::worker::{EchoChecks, FallbackReason, RecognitionPath};
+use crate::recognizer::worker::{EchoChecks, FallbackReason, RecognitionPath, ReplyChecks};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
@@ -293,6 +293,26 @@ impl EchoStats {
         if let Some(checks) = report.echo_checks {
             begin(&mut self.since, now);
             self.recordings += 1;
+            self.checks.add(checks);
+        }
+    }
+}
+
+/// ReplyChecks summed over recordings, kept across restarts.
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct ReplyStats {
+    /// When counting began (Unix seconds; 0: nothing counted yet).
+    #[serde(default)]
+    pub since: u64,
+    #[serde(default)]
+    pub checks: ReplyChecks,
+}
+
+impl ReplyStats {
+    pub(super) fn count(&mut self, report: &AttemptReport, now: u64) {
+        if let Some(checks) = report.reply_checks.filter(|checks| checks.checked > 0) {
+            begin(&mut self.since, now);
             self.checks.add(checks);
         }
     }

@@ -1,10 +1,11 @@
-import { useState, type ReactNode } from "react";
+import { useState, type KeyboardEvent, type ReactNode } from "react";
 import { autostartStatus, engineStatus, hotkeyStatus } from "../shared/commands";
 import { useReported } from "../shared/events";
 import { BasicTab } from "./basic/BasicTab";
 import { DiagnosticsTab } from "./diagnostics/DiagnosticsTab";
 import { useDiagnostics } from "./diagnostics/useDiagnostics";
 import { DictionaryTab } from "./dictionary/DictionaryTab";
+import { Message } from "./fields/Message";
 import { Header } from "./Header";
 import { PolishTab } from "./polish/PolishTab";
 import { SaveBar } from "./SaveBar";
@@ -25,6 +26,7 @@ import { UpdateNotice } from "./UpdateNotice";
 
 const tabs = { basic: "基本", polish: "整形", dictionary: "辞書", setup: "初期設定", diagnostics: "診断" };
 type Tab = keyof typeof tabs;
+const tabIds = Object.keys(tabs) as Tab[];
 
 /**
  * The settings window. What it knows of the app lives here, in one hook per subject, and
@@ -69,22 +71,35 @@ export function SettingsWindow() {
       lastNotice={lastNotice} captureEnabled={captureEnabled} snapshot={snapshot} />,
   };
 
+  /** The arrow keys, Home and End move between the tabs; Tab goes on to the page. */
+  const moveTab = (event: KeyboardEvent) => {
+    const here = tabIds.indexOf(tab);
+    const moves: Record<string, number | undefined> = { ArrowRight: here + 1, ArrowLeft: here - 1, Home: 0, End: -1 };
+    const to = moves[event.key];
+    const next = to === undefined ? undefined : tabIds[(to + tabIds.length) % tabIds.length];
+    if (!next) return;
+    event.preventDefault();
+    setTab(next);
+    document.getElementById(`tab-${next}`)?.focus();
+  };
+
   return <main className="shell">
     <Header recordKey={saved?.shortcuts.record ?? "F8"} captureEnabled={captureEnabled}
-      engineLabel={recognition.label} notify={notify} />
-    <nav className="tabs" role="tablist" aria-label="設定の種類">
-      {(Object.keys(tabs) as Tab[]).map((id) => <button key={id} type="button" role="tab" id={`tab-${id}`}
-        aria-selected={tab === id} aria-controls={`page-${id}`} className={tab === id ? "tab active" : "tab"}
+      engineLabel={recognition.label} engineReady={recognition.ready} notify={notify} />
+    <nav className="tabs" role="tablist" aria-label="設定の種類" onKeyDown={moveTab}>
+      {tabIds.map((id) => <button key={id} type="button" role="tab" id={`tab-${id}`}
+        aria-selected={tab === id} aria-controls={tab === id ? `page-${id}` : undefined}
+        tabIndex={tab === id ? 0 : -1} className={tab === id ? "tab active" : "tab"}
         onClick={() => setTab(id)}>{tabs[id]}{id === "setup" && recognition.needsModel
           && <span className="tab-badge" aria-label="要対応">!</span>}</button>)}
     </nav>
     <div className="page">
-      {notice && <p className="notice" role="status">{notice}</p>}
+      {notice && <Message role="status"><p>{notice}</p></Message>}
       <UpdateNotice checking={saved?.check_updates} notify={notify} />
       <div key={tab} role="tabpanel" id={`page-${tab}`} aria-labelledby={`tab-${tab}`}>{pages[tab]()}</div>
-      {settings && tab !== "diagnostics" && <SaveBar form={form} captureEnabled={captureEnabled}
-        blocked={clashingShortcuts(settings).size > 0 || recognition.loading} />}
     </div>
+    {settings && tab !== "diagnostics" && <SaveBar form={form} captureEnabled={captureEnabled}
+      blocked={clashingShortcuts(settings).size > 0 || recognition.loading} />}
     <footer>閉じるとトレイに残ります。トレイから設定を再度開けます。{facts.version && ` · バージョン ${facts.version}${facts.development ? "（開発版）" : ""}`}</footer>
   </main>;
 }

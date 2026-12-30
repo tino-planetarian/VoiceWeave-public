@@ -62,7 +62,7 @@ export function DictionarySuggestions({ entries, glossary, disabled, onChange, o
   };
 
   if (candidates.length === 0 && screenWords.length === 0) return null;
-  return <div className="dictionary-suggestions" aria-label="辞書の候補">
+  return <div className="row dictionary-suggestions" role="group" aria-label="辞書の候補">
     {candidates.length > 0 && <>
     <Help as="h3" title="辞書の候補">整形モードのAIが用語を直した箇所です。登録すると、次からふだんの入力でもこの書き方を用語に置き換えます。左側がふだんの言葉（例:「設計」→「赤経」）のときは、どの話でも置き換わるので登録しないでください。登録したあと「保存して適用」で保存します。候補はアプリを閉じると消えます。</Help>
     <ul>

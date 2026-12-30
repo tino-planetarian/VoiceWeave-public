@@ -4444,7 +4444,7 @@ dependencies = [
 
 [[package]]
 name = "voiceweave"
-version = "0.3.30"
+version = "0.3.33"
 dependencies = [
  "audioadapter-buffers",
  "clipboard-win",

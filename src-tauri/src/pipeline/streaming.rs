@@ -33,6 +33,8 @@ pub(super) struct StreamState {
     pub(super) topic_passes: usize,
     /// Parts checked for words copied from the earlier text.
     pub(super) echo: crate::recognizer::worker::EchoChecks,
+    /// Parts whose replies at the end were checked against the audio.
+    pub(super) replies: crate::recognizer::worker::ReplyChecks,
 }
 
 impl StreamState {
@@ -49,6 +51,7 @@ impl StreamState {
             rescued: 0,
             topic_passes: 0,
             echo: Default::default(),
+            replies: Default::default(),
         }
     }
 
@@ -65,6 +68,7 @@ impl StreamState {
             rescued: 0,
             topic_passes: 0,
             echo: Default::default(),
+            replies: Default::default(),
         }
     }
 

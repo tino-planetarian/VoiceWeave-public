@@ -245,6 +245,7 @@ pub(super) async fn recognize(
                 },
                 topic_pass: false,
                 echo: Default::default(),
+                replies: Default::default(),
             };
             let local_used = local_asked.then_some(false);
             (Ok(Ok(result)), Some(model), None, local_used)

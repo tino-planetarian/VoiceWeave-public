@@ -29,3 +29,11 @@ def test_a_copied_phrase_gives_way_to_what_was_heard():
 def test_new_words_beside_the_phrase_are_not_lost_when_nothing_is_heard():
     first = "明日の会議は十時から始めます。昼食は各自で用意してください。"
     assert not echo.replaces(first, "", CONTEXT)
+
+
+def test_one_long_word_in_two_sentences_is_not_a_phrase():
+    before = "リファクタリングをする前の状況を教えてください。"
+    assert not echo.may_echo("リファクタリングの後はどうなりましたか。", before)
+    assert not echo.may_echo("VoiceWeave2の画面", "VoiceWeave2を開く")
+    # A phrase with such a word in it still is.
+    assert echo.may_echo("リファクタリングをする前の状況", before)

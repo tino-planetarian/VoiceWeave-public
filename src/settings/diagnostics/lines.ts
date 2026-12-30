@@ -3,6 +3,8 @@ import type { CaptureFault } from "../../shared/bindings/CaptureFault";
 import type { CloudError } from "../../shared/bindings/CloudError";
 import type { CloudTrace } from "../../shared/bindings/CloudTrace";
 import type { EchoChecks } from "../../shared/bindings/EchoChecks";
+import type { ReplyChecks } from "../../shared/bindings/ReplyChecks";
+import type { ReplyStats } from "../../shared/bindings/ReplyStats";
 import type { EchoStats } from "../../shared/bindings/EchoStats";
 import type { EscapeStats } from "../../shared/bindings/EscapeStats";
 import type { FailureReport } from "../../shared/bindings/FailureReport";
@@ -130,6 +132,11 @@ export function waitsText(waits: StopWaits | null | undefined) {
 }
 // Words the recognizer copied from the earlier text instead of hearing them (2026-12-25).
 export const echoText = (checks: EchoChecks) => `${checks.checked} 区間を認識し直し、${checks.replaced} 区間を差し替え`;
+export const replyText = (checks: ReplyChecks) => `${checks.checked} 回調べ、${checks.removed} 回消した`;
+export function replyStatsLine(stats: ReplyStats | undefined) {
+  if (!stats?.checks.checked) return "";
+  return `文末の返事・決まり文句の集計（${when(stats.since)} から）: ${replyText(stats.checks)}`;
+}
 export function echoStatsLine(stats: EchoStats | undefined) {
   if (!stats || stats.since === 0) return null;
   return `前の文と同じ言葉が出た区間の集計（${when(stats.since)} から、${stats.recordings} 回の録音）: ${echoText(stats.checks)}`;
@@ -213,6 +220,7 @@ export function slowLine(record: SlowRecord) {
   if (record.handoff_ms != null && record.handoff_ms >= 100) parts.push(`区切りの待ち ${seconds(record.handoff_ms)}${record.stopped_during ? `（${stopDuringLabels[record.stopped_during]}${waitsText(record.stop_waits)}）` : ""}`);
   if (record.callback_wait_ms != null && record.callback_wait_ms >= 50) parts.push(`音声受信の最長の間隔 ${seconds(record.callback_wait_ms)}`);
   if (record.echo_checks?.checked) parts.push(`前の文と同じ言葉: ${echoText(record.echo_checks)}`);
+  if (record.reply_checks?.checked) parts.push(`文末の返事・決まり文句: ${replyText(record.reply_checks)}`);
   if (record.punctuation_ms != null) parts.push(`句読点 ${seconds(record.punctuation_ms)}`);
   if (record.punctuation_calls?.asked) parts.push(`AIの句読点: ${callsLine(record.punctuation_calls)}`);
   const recordSteps = stepsLine(record.punctuation_steps);

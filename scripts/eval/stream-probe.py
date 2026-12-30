@@ -56,7 +56,7 @@ def main() -> None:
         started = time.perf_counter()
         cut, text, reject = find_cut(pending), "", None
         if cut is not None:
-            text, reject = recognize_part(model, pending[:cut], "".join(texts)[-120:] or None)
+            text, reject, _ = recognize_part(model, pending[:cut], "".join(texts)[-120:] or None)
         spent = time.perf_counter() - started
         clock = now + spent
         steps += 1

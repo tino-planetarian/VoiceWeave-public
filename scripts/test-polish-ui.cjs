@@ -34,7 +34,13 @@ test('a key shared with recording or re-paste is flagged', () => {
 
 test('when the mode is off, its fields are disabled and no registration is claimed', () => {
   const html = render({ enabled: false });
-  assert.match(html, /<fieldset class="shortcut-fields" disabled="">/);
+  const fields = html.match(/<(input|select|textarea)[^>]*>/g);
+  assert.ok(fields.length >= 6);
+  // All but the switch of the mode itself; the explanations can still be opened.
+  assert.deepEqual(fields.slice(1).filter((field) => !field.includes('disabled=""')), []);
+  assert.doesNotMatch(html, /class="help-toggle"[^>]*disabled/);
+  assert.match(html, /「整形モードを使う」をオンにすると/);
+  assert.doesNotMatch(render(), /「整形モードを使う」をオンにすると/);
   assert.doesNotMatch(html, /いま登録中/);
 });
 
@@ -57,12 +63,12 @@ test('explanations are folded behind a button and stay in the page for reading a
   assert.match(html, new RegExp(`<div id="${id}" class="detail help-body" hidden="">説明の文</div>`));
   // What leaves the PC or must be read before sending is not folded.
   const panelHtml = render({ provider: 'openai' });
-  assert.match(panelHtml, /<p class="detail">整えた文は「下書き」として/);
+  assert.match(panelHtml, /<p class="detail"><span class="tag">試験中<\/span>整えた文は「下書き」として/);
   assert.match(panelHtml, /<p class="detail">外部のAIを選ぶと/);
   // With a title, the button sits on the title's line instead of a line of its own.
   const titled = draw(Help, { as: 'h3', title: '見出し' }, '説明');
   assert.match(titled, /^<h3 class="help-head"><span id="[^"]+" class="help-title">見出し<\/span><button type="button" id="[^"]+" class="help-toggle"[^>]*>詳しく ▾<\/button><\/h3><div [^>]*class="detail help-body" hidden="">説明<\/div>$/);
-  assert.match(panelHtml, /<legend class="help-head"><span id="[^"]+" class="help-title">整形モードで録音するショートカット<\/span><button/);
+  assert.match(panelHtml, /<h2 class="help-head"><span id="[^"]+" class="help-title">作文モード（話した依頼から文章を作る）<\/span><button/);
   // The section's name is the title alone; the button is named after its title
   // (review 2026-12-14, A4-06/C4-13).
   const named = draw(Help, { as: 'h2', id: 'polish-title', title: '整形' }, '説明');

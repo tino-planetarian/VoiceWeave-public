@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { ModelAvailability } from "../../shared/bindings/ModelAvailability";
+import { Group } from "../fields/Group";
 import type { Installation } from "../state/installation";
 import { ModelProgress } from "./ModelProgress";
 
@@ -33,8 +34,8 @@ export function ModelPanel({ standard, installation, installing, onDownload, onI
         ? <p>いまは開発用フォルダーのモデルを使っています。アプリ専用の保存先に導入すると、開発用フォルダーがなくても使えます。</p>
         : <p>音声認識には標準モデル（turbo、約1.6GB）が必要です。配布元から取得するか、同じモデルが入ったフォルダーからコピーして導入します。どちらの場合も、ファイルを検査してから使います。</p>}
       {!standard?.files_present && noNvidiaGpu && <p className="detail warning">このPCにはNVIDIAのGPUが見つからないため、標準モデルは話し終えてから入力されるまで十数秒かかります。CPU向けの「Parakeet 日本語」（約0.6GB、この下の「認識プリセット」から導入）か、「クラウドで認識（Groq）」がおすすめです。</p>}
-      <button type="button" onClick={onDownload}>ダウンロードして導入する</button>
-      <label className="folder-import">
+      <button type="button" className={standard?.files_present ? undefined : "primary"} onClick={onDownload}>ダウンロードして導入する</button>
+      <label className="stacked">
         コピー元のフォルダー
         <input type="text" value={folder} placeholder="例: D:\models\standard\…" spellCheck={false}
           onChange={(event) => setFolder(event.target.value)} />
@@ -43,12 +44,11 @@ export function ModelPanel({ standard, installation, installing, onDownload, onI
     </>;
   }
   return (
-    <section className="panel" aria-labelledby="model-title">
-      <h2 id="model-title">認識モデル</h2>
+    <Group id="model-title" title="認識モデル"><div className="row">
       {body}
-      {outcome === "failed" && <p role="alert" className="status">導入できませんでした。通信状況・空き容量・コピー元のフォルダーを確認して、もう一度お試しください。</p>}
+      {outcome === "failed" && <p role="alert" className="field-error">導入できませんでした。通信状況・空き容量・コピー元のフォルダーを確認して、もう一度お試しください。</p>}
       {outcome === "cancelled" && <p className="detail">導入を取り消しました。何も変更していません。</p>}
       {outcome === "installed" && <p className="detail">導入しました。認識エンジンを準備しています。</p>}
-    </section>
+    </div></Group>
   );
 }

@@ -1,4 +1,5 @@
 import type { CudaStatus } from "../../shared/bindings/CudaStatus";
+import { Group } from "../fields/Group";
 import { progressPercent, type Installation } from "../state/installation";
 
 const phaseLabels: Record<string, string> = {
@@ -84,11 +85,10 @@ export function GpuPanel({ status, installation, device, engineReady, cpuEngine,
     );
   }
   return (
-    <section className="panel" aria-labelledby="gpu-title">
-      <h2 id="gpu-title">GPU高速化</h2>
+    <Group id="gpu-title" title="GPU高速化"><div className="row">
       {body}
-      {outcome === "failed" && <p role="alert" className="status">導入できませんでした。通信状況と空き容量を確認して、もう一度お試しください。</p>}
+      {outcome === "failed" && <p role="alert" className="field-error">導入できませんでした。通信状況と空き容量を確認して、もう一度お試しください。</p>}
       {outcome === "cancelled" && <p className="detail">導入を取り消しました。何も変更していません。</p>}
-    </section>
+    </div></Group>
   );
 }

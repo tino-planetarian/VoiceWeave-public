@@ -11,7 +11,7 @@ use crate::gpu::GpuMemory;
 use crate::memory::MemoryState;
 use crate::polish::PolishResult;
 use crate::punctuation::{PunctuationCalls, PunctuationSteps};
-use crate::recognizer::worker::{EchoChecks, FallbackReason, RecognitionPath};
+use crate::recognizer::worker::{EchoChecks, FallbackReason, RecognitionPath, ReplyChecks};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -147,6 +147,8 @@ pub struct AttemptReport {
     /// Parts recognized while speaking and the rest: checked for words copied from the
     /// earlier text (None: not recognized while speaking).
     pub echo_checks: Option<EchoChecks>,
+    /// Repeated short replies at the end, checked against the audio.
+    pub reply_checks: Option<ReplyChecks>,
     /// Compose mode: characters of copied reference text used (0: none). None: not compose.
     pub compose_reference_chars: Option<usize>,
     /// Compose mode: the text composed just before was offered for revision.

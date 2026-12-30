@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { DictionaryEntry } from "../../shared/bindings/DictionaryEntry";
 import type { DictionaryPreview } from "../../shared/bindings/DictionaryPreview";
 import { previewDictionary } from "../../shared/commands";
-import { Help } from "../fields/Help";
+import { Toggle } from "../fields/Toggle";
 
 export const MAX_ENTRIES = 200;
 
@@ -50,8 +50,8 @@ export function DictionaryEditor({ entries, disabled, onChange }: {
     setDraft(emptyDraft);
   };
 
-  return <div className="dictionary">
-    <div className="dictionary-form" aria-label={editing ? "辞書の語を編集" : "辞書に語を登録"}>
+  return <>
+    <div className="row dictionary-form" role="group" aria-label={editing ? "辞書の語を編集" : "辞書に語を登録"}>
       <label>
         語
         <input type="text" value={draft.term} disabled={disabled} maxLength={100} placeholder="例: Claude"
@@ -59,7 +59,7 @@ export function DictionaryEditor({ entries, disabled, onChange }: {
       </label>
       <label>
         よくある誤認識
-        <span className="alias-row">
+        <span className="inline">
           <input type="text" value={draft.aliasInput} disabled={disabled} maxLength={100} placeholder="例: クロード"
             onChange={(event) => setDraft({ ...draft, aliasInput: event.target.value })}
             onKeyDown={(event) => {
@@ -78,11 +78,8 @@ export function DictionaryEditor({ entries, disabled, onChange }: {
           placeholder="例: AIの名前（Anthropic社）。AIやアプリの話をするときに使う"
           onChange={(event) => setDraft({ ...draft, note: event.target.value })} />
       </label>
-      <Help title={<label className="hint-toggle">
-        <input type="checkbox" checked={draft.hint} disabled={disabled}
-          onChange={(event) => setDraft({ ...draft, hint: event.target.checked })} />
-        聞き取りのヒントにも使う
-      </label>}>オフにすると、聞き取りの前のヒントには使わず、置き換えと整形のAIへの説明だけに使います。話していないのに書かれる言葉（珍しい作品名など）や、ふつうの言葉と取り違えやすい言葉（Claude とクラウドなど）はオフがおすすめです。</Help>
+      <Toggle label="聞き取りのヒントにも使う" checked={draft.hint} disabled={disabled}
+        onChange={(hint) => setDraft({ ...draft, hint })}>オフにすると、聞き取りの前のヒントには使わず、置き換えと整形のAIへの説明だけに使います。話していないのに書かれる言葉（珍しい作品名など）や、ふつうの言葉と取り違えやすい言葉（Claude とクラウドなど）はオフがおすすめです。</Toggle>
       {draft.aliases.length > 0 && <ul className="alias-chips" aria-label="追加した誤認識">
         {draft.aliases.map((alias) => <li key={alias}>
           {alias}
@@ -90,14 +87,14 @@ export function DictionaryEditor({ entries, disabled, onChange }: {
             onClick={() => setDraft({ ...draft, aliases: draft.aliases.filter((a) => a !== alias) })}>×</button>
         </li>)}
       </ul>}
-      {duplicateTerm && <p className="detail">この語はすでに登録されています。一覧の「編集」から誤認識を追加してください。</p>}
-      <div className="dictionary-actions">
+      {duplicateTerm && <p className="detail warning">この語はすでに登録されています。一覧の「編集」から誤認識を追加してください。</p>}
+      <div className="inline">
         <button type="button" disabled={disabled || !canSave} onClick={commit}>{editing ? "変更を反映" : "登録"}</button>
         {editing && <button type="button" disabled={disabled} onClick={() => setDraft(emptyDraft)}>編集をやめる</button>}
       </div>
     </div>
 
-    {entries.length === 0
+    <div className="row">{entries.length === 0
       ? <p className="detail">登録はまだありません。</p>
       : <table className="dictionary-list">
         <thead><tr><th scope="col">語</th><th scope="col">よくある誤認識</th><th scope="col">ヒント</th><th scope="col">使う</th><th scope="col"><span className="visually-hidden">操作</span></th></tr></thead>
@@ -116,12 +113,12 @@ export function DictionaryEditor({ entries, disabled, onChange }: {
           </td>
         </tr>)}</tbody>
       </table>}
-    <p className="detail">{entries.length} / {MAX_ENTRIES} 件</p>
+    <p className="detail">{entries.length} / {MAX_ENTRIES} 件</p></div>
 
-    <div className="dictionary-preview">
-      <label>
+    <div className="row">
+      <label className="stacked">
         置き換えを試す（保存前の内容で確認できます。この文は保存しません）
-        <span className="alias-row">
+        <span className="inline">
           <input type="text" value={sample} maxLength={500} onChange={(event) => setSample(event.target.value)} />
           <button type="button" disabled={!sample.trim()} onClick={() => {
             void previewDictionary(sample, entries).then(setResult).catch(() => setResult(null));
@@ -130,5 +127,5 @@ export function DictionaryEditor({ entries, disabled, onChange }: {
       </label>
       {result && <p className="detail">結果: {result.text}（置き換え {result.replacements} か所） · ヒント: {result.hints.length ? result.hints.join("、") : "なし"}</p>}
     </div>
-  </div>;
+  </>;
 }

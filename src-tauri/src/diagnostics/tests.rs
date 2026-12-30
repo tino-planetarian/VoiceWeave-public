@@ -7,7 +7,7 @@ use crate::audio::levels::PeakDetail;
 use crate::desktop::hotkeys::EscapeRelease;
 use crate::memory::MemoryState;
 use crate::punctuation::{PunctuationCalls, PunctuationStep, PunctuationSteps};
-use crate::recognizer::worker::{EchoChecks, FallbackReason, RecognitionPath};
+use crate::recognizer::worker::{EchoChecks, FallbackReason, RecognitionPath, ReplyChecks};
 use std::time::Instant;
 use uuid::Uuid;
 
@@ -48,7 +48,7 @@ fn later_success_preserves_error_and_keeps_only_latest_attempt() {
     let json = serde_json::to_value(store.snapshot()).unwrap();
     // revision, latest, last_error, last_empty, recent_errors, recent_slow, gaps, escape,
     // punctuation, echo, summary, history_problem
-    assert_eq!(json.as_object().unwrap().len(), 12);
+    assert_eq!(json.as_object().unwrap().len(), 13);
     assert!(state.last_empty.is_none());
     assert!(json.get("history").is_none());
     assert_eq!(state.summary.attempts, 20);
@@ -151,6 +151,10 @@ fn punctuation_requests_are_counted_and_survive_a_restart_with_the_slow_record()
 fn copied_words_are_counted_and_survive_a_restart_with_the_slow_record() {
     let path = std::env::temp_dir().join(format!("vw-history-{}.json", Uuid::new_v4()));
     let store = DiagnosticsStore::with_history(path.clone());
+    let replies = ReplyChecks {
+        checked: 2,
+        removed: 1,
+    };
     let mut checks = EchoChecks {
         checked: 1,
         replaced: 1,
@@ -174,6 +178,7 @@ fn copied_words_are_counted_and_survive_a_restart_with_the_slow_record() {
         .finish(Outcome::SentUnverified);
         report.timings.stop_to_complete_ms = Some(ms);
         report.echo_checks = echo;
+        report.reply_checks = (attempt == 1).then_some(replies);
         store.completed(report);
     }
     let restarted = DiagnosticsStore::with_history(path.clone()).snapshot();
@@ -181,11 +186,15 @@ fn copied_words_are_counted_and_survive_a_restart_with_the_slow_record() {
     assert_eq!(restarted.echo.recordings, 2);
     assert_eq!(restarted.echo.checks, checks);
     assert_eq!(restarted.recent_slow[0].echo_checks, Some(checks));
+    assert!(restarted.replies.since > 0);
+    assert_eq!(restarted.replies.checks, replies);
+    assert_eq!(restarted.recent_slow[0].reply_checks, Some(replies));
     // A file from before the counts starts them at zero.
     std::fs::write(&path, br#"{"schema_version":1,"errors":[],"slow":[]}"#).unwrap();
     let older = DiagnosticsStore::with_history(path.clone()).snapshot();
     let _ = std::fs::remove_file(&path);
     assert_eq!(older.echo, EchoStats::default());
+    assert_eq!(older.replies, ReplyStats::default());
 }
 
 #[test]

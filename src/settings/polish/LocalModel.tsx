@@ -9,9 +9,9 @@ export function LocalModel({ value, models: { list, check }, disabled, onChange 
 }) {
   const known = list.state === "ok" ? list.models : [];
   const choices = known.includes(value.model) ? known : [value.model, ...known];
-  return <div className="setup-item">
+  return <div className="row">
     <Help as="h3" title="このPC内のAIのモデル">ふだん使いは qwen2.5:7b（速い）。qwen2.5:14b はより正確ですが、1回に数十秒かかり、メモリを多く使います。初回は読み込みに数十秒かかることがあります。</Help>
-    <div className="alias-row">
+    <div className="inline">
       <select aria-label="整形に使うモデル" value={value.model} disabled={disabled || !value.enabled}
         onChange={(event) => onChange(event.target.value)}>
         {choices.map((model) => <option key={model} value={model}>{model}</option>)}

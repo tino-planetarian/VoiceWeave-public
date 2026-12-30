@@ -4,7 +4,7 @@ use super::history::{self, push_recent, History, HistoryProblem, HISTORY_VERSION
 use super::record::{ErrorRecord, SlowRecord};
 use super::report::{AttemptReport, EmptyReport, FailureReport};
 use super::stats::{
-    EchoStats, EscapeStats, GapStats, PunctuationStats, SessionSummary, SummaryTimes,
+    EchoStats, EscapeStats, GapStats, PunctuationStats, ReplyStats, SessionSummary, SummaryTimes,
 };
 use super::Outcome;
 use crate::clock::unix_now;
@@ -35,6 +35,8 @@ pub struct DiagnosticsSnapshot {
     pub punctuation: PunctuationStats,
     /// Words copied from the earlier text, kept across restarts (from 0.3.29).
     pub echo: EchoStats,
+    /// Replies at the end checked against the audio, kept across restarts (from 0.3.31).
+    pub replies: ReplyStats,
     /// Counts and duration statistics since start. No per-attempt records or text.
     pub summary: SessionSummary,
     /// The history file could not be read or written (None: fine).
@@ -82,6 +84,7 @@ impl DiagnosticsStore {
                     escape: history.escape,
                     punctuation: history.punctuation,
                     echo: history.echo,
+                    replies: history.replies,
                     history_problem: problem,
                     ..DiagnosticsSnapshot::default()
                 },
@@ -111,6 +114,7 @@ impl DiagnosticsStore {
                 snapshot.gaps.count(&report, now);
                 snapshot.punctuation.count(&report, now);
                 snapshot.echo.count(&report, now);
+                snapshot.replies.count(&report, now);
                 if report.outcome == Outcome::Empty {
                     snapshot.last_empty = Some(EmptyReport {
                         attempt: report.attempt,
@@ -187,6 +191,7 @@ impl State {
             escape: snapshot.escape,
             punctuation: snapshot.punctuation,
             echo: snapshot.echo,
+            replies: snapshot.replies,
         })
         .ok()?;
         Some(Pending {

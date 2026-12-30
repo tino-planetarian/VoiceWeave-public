@@ -112,6 +112,7 @@ impl Pipeline {
                 timings: Default::default(),
                 topic_pass: false,
                 echo: Default::default(),
+                replies: Default::default(),
             }));
         }
         let worker = self.recognizer.worker().expect("checked by generation()");
@@ -261,6 +262,9 @@ impl Desk {
                 echo.add(result.echo);
                 echo
             });
+            let mut replies = used.map(|parts| parts.replies).unwrap_or_default();
+            replies.add(result.replies);
+            report.reply_checks = Some(replies);
         });
     }
 }

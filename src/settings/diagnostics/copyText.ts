@@ -6,7 +6,7 @@ import {
 import {
   seconds, when, captureLine, laterFaults, stallText, loudnessLine, peakLine, gapLines,
   escapeLine, commitLine, memoryLines, holdLine, gpuLine, isParakeet, waitsText, echoText,
-  echoStatsLine, cloudAttemptLine, fallbackText, localUsedLine, callsLine, stepsLine,
+  echoStatsLine, replyText, replyStatsLine, cloudAttemptLine, fallbackText, localUsedLine, callsLine, stepsLine,
   punctuationStatsLine, errorLine, slowLine, optionalRow, rows,
 } from "./lines";
 
@@ -46,6 +46,8 @@ export function diagnosticsText(snapshot: DiagnosticsSnapshot | null): string {
   if (punctuation) lines.push("", punctuation);
   const echo = echoStatsLine(snapshot.echo);
   if (echo) lines.push("", echo);
+  const replies = replyStatsLine(snapshot.replies);
+  if (replies) lines.push("", replies);
   if (empty && empty.attempt !== latest?.attempt) {
     lines.push("", `最後に文字にならなかった録音（試行 ${empty.attempt}）${empty.loudness ? `: ${loudnessLine(empty.loudness)}` : ""}`);
   }
@@ -72,6 +74,7 @@ export function diagnosticsText(snapshot: DiagnosticsSnapshot | null): string {
     if (latest.stopped_during) lines.push(`止めたとき裏で認識していたもの: ${stopDuringLabels[latest.stopped_during]}${waitsText(latest.stop_waits)}`);
     if (latest.callback_wait_ms != null) lines.push(`音声受信の最長の間隔: ${seconds(latest.callback_wait_ms)}`);
     if (latest.echo_checks?.checked) lines.push(`前の文と同じ言葉が出た区間: ${echoText(latest.echo_checks)}`);
+    if (latest.reply_checks?.checked) lines.push(`文末の返事・決まり文句: ${replyText(latest.reply_checks)}`);
     if (latest.punctuation) lines.push(`AIによる句読点: ${latest.punctuation === "drafted" ? "使用" : polishLabels[latest.punctuation]}`);
     if (latest.punctuation_calls?.asked) lines.push(`AIによる句読点の内訳: ${callsLine(latest.punctuation_calls)}`);
     const latestSteps = stepsLine(latest.punctuation_steps);

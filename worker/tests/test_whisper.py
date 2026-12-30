@@ -97,3 +97,25 @@ def test_no_pause_yet_recognizes_nothing(engine, monkeypatch):
     monkeypatch.setattr(whisper, "find_cut", lambda _audio: None)
     part = waiting.stream_step(AUDIO, hints())
     assert (part["cut"], part["text"], part["reject"]) == (None, "", None) and engine.prompts == []
+
+
+def test_replies_at_the_end_are_checked_against_the_audio(engine, monkeypatch):
+    monkeypatch.setattr(whisper.replies, "_spoken", lambda *_a: False)
+    result = whole(engine("終わりです。はい。はい。"), hints())
+    assert (result["raw_text"], result["replies"]) == ("終わりです。", "removed")
+    assert "decode_ms" not in result
+    part = engine("続きます。はい。はい。").stream_step(AUDIO, hints())
+    assert (part["text"], part["replies"]) == ("続きます。", "removed")
+    assert whole(engine("終わりです。"), hints())["replies"] is None
+
+
+def test_the_check_starts_from_the_audio_already_encoded(engine, monkeypatch):
+    seen = []
+    monkeypatch.setattr(whisper.replies, "check", lambda _m, _a, text, heard: seen.append(heard) or (text, None))
+    ready = engine()
+    monkeypatch.setattr(whisper, "transcribe_short_window", lambda *_a, **_k: (
+        "終わり", {"prepare_ms": 1, "generate_ms": 2, "heard": "encoded"}))
+    whole(ready, hints())
+    ready.stream_step(AUDIO, hints())
+    whole(ready, hints(), fast=False)
+    assert seen == ["encoded", "encoded", None]

@@ -176,6 +176,7 @@ impl Listening<'_> {
                     stream.topic_passes += 1;
                 }
                 stream.echo.add(step.echo);
+                stream.replies.add(step.replies);
                 step.cut.map(|cut| (cut, step.text))
             }
             // The quick way doubted this part (too dense, repeated…). Recognize just this
@@ -200,6 +201,7 @@ impl Listening<'_> {
                     Ok(result) => {
                         stream.rescued += 1;
                         stream.echo.add(result.echo);
+                        stream.replies.add(result.replies);
                         Some((cut, result.text))
                     }
                     Err(_) => {

@@ -12,6 +12,7 @@ import type { PeakDetail } from "./PeakDetail";
 import type { PunctuationCalls } from "./PunctuationCalls";
 import type { PunctuationSteps } from "./PunctuationSteps";
 import type { RecognitionPath } from "./RecognitionPath";
+import type { ReplyChecks } from "./ReplyChecks";
 import type { StopDuring } from "./StopDuring";
 import type { StopWaits } from "./StopWaits";
 
@@ -71,4 +72,8 @@ callback_wait_ms: number | null,
 /**
  * Parts recognized again without the earlier text (from 0.3.29).
  */
-echo_checks: EchoChecks | null, };
+echo_checks: EchoChecks | null, 
+/**
+ * Repeated short replies at the end, checked against the audio (from 0.3.31).
+ */
+reply_checks: ReplyChecks | null, };

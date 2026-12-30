@@ -34,10 +34,10 @@ function CloudService({ provider, disabled, saved, onSaved }: {
   const [key, setKey] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const { list, check } = useModelList(() => cloudModels(provider));
-  return <div className="setup-item">
+  return <div className="row service">
     <h3>{service.name}</h3>
     <p className="detail">APIキー: {saved ? "登録済み（Windowsの資格情報に保存。画面には表示しません）" : "未登録"}</p>
-    <div className="alias-row">
+    <div className="inline">
       <input type="password" autoComplete="off" spellCheck={false} aria-label={`${service.name}のAPIキー`}
         placeholder={saved ? "新しいキーに替えるときだけ貼り付け" : `${service.hint} で始まるキーを貼り付け`}
         value={key} disabled={disabled} onChange={(event) => setKey(event.target.value)} />
@@ -46,14 +46,14 @@ function CloudService({ provider, disabled, saved, onSaved }: {
           .then(() => { setKey(""); setMessage("保存しました"); onSaved(); })
           .catch((error) => setMessage(String(error)));
       }}>保存</button>
-      {saved && <button type="button" disabled={disabled} onClick={() => {
+      {saved && <button type="button" className="danger" disabled={disabled} onClick={() => {
         deleteApiKey(provider).then(() => setMessage("削除しました"), (error) => setMessage(String(error)))
           .finally(onSaved);
       }}>削除</button>}
     </div>
     {message && <p className="detail" role="status">{message}</p>}
     <p className="detail">使うモデル: {service.model}（VoiceWeaveで確認済み。新しいモデルには、VoiceWeaveの更新で切り替わります）</p>
-    <div className="alias-row">
+    <div className="inline">
       <button type="button" disabled={disabled || !saved || list.state === "checking"} onClick={check}>
         {list.state === "checking" ? "確認中…" : "接続を確認"}
       </button>

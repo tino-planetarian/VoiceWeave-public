@@ -34,14 +34,14 @@ export function GroqKey({ saved, refresh }: ReturnType<typeof useGroqKey>) {
     await connect();
   };
 
-  return <div className="mode-key">
+  return <div className="row mode-key">
     <Help as="p" title={<>GroqのAPIキー: {saved === null ? "確認中" : saved ? "登録済み（Windowsの資格情報に保存）" : "未登録"}</>}>キーは console.groq.com の「API Keys」で作れます（無料プランはカード登録なし）。キーは画面に戻らず、Windowsの資格情報にだけ保存します。</Help>
-    <div className="alias-row">
+    <div className="inline">
       <input type="password" aria-label="GroqのAPIキー" placeholder={saved ? "新しいキーで置き換える" : "gsk_ で始まるキーを貼り付け"}
         value={key} autoComplete="off" onChange={(event) => setKey(event.target.value)} />
       <button type="button" disabled={!key.trim()} onClick={() => void save().catch(failed)}>保存</button>
       {saved && <button type="button" onClick={() => void check().catch(failed)}>接続を確認</button>}
-      {saved && <button type="button" onClick={() => {
+      {saved && <button type="button" className="danger" onClick={() => {
         void deleteApiKey("groq").then(() => setMessage("削除しました"), failed).finally(refresh);
       }}>削除</button>}
     </div>

@@ -6,7 +6,7 @@ import {
 } from "./labels";
 import {
   seconds, captureLine, loudnessLine, peakLine, memoryLines, holdLine, gpuLine, isParakeet,
-  waitsText, echoText, cloudAttemptLine, fallbackText, localUsedLine, callsLine, stepsLine,
+  waitsText, echoText, replyText, cloudAttemptLine, fallbackText, localUsedLine, callsLine, stepsLine,
   optionalRow, rows,
 } from "./lines";
 
@@ -37,6 +37,7 @@ export function LatestRecording({ latest }: { latest: NonNullable<DiagnosticsSna
     {latest.compose_reference_chars != null && <p className="detail">作文モード: {latest.compose_reference_chars > 0 ? `コピーした文章 ${latest.compose_reference_chars} 字を参考に作文` : "参考の文章なし（話した依頼だけで作文）"}{latest.compose_revision ? "・直前の文章も渡して直しに対応" : ""}</p>}
     {latest.topic_passes ? <p className="detail">話題の手がかり: {latest.topic_passes} 区間を、用語集の同じ話題の用語を手がかりに認識し直し</p> : null}
     {latest.echo_checks?.checked ? <p className="detail">前の文と同じ言葉が出た区間: {echoText(latest.echo_checks)}</p> : null}
+    {latest.reply_checks?.checked ? <p className="detail">文末の返事・決まり文句: {replyText(latest.reply_checks)}</p> : null}
     {latest.stream_failure && <p className="detail">話しながらの認識をやめた理由: {streamFailureLabels[latest.stream_failure] ?? latest.stream_failure}（録音全体をまとめて処理）</p>}
     {latest.subtitle_tail_removed && <p className="detail">文末の決まり文句（「ご視聴ありがとうございました」など、話していない作り話）を取り除きました</p>}
     {latest.repeats_collapsed && <p className="detail">同じ言葉が何度も続けて書かれた部分（認識の暴走）を1回にまとめました</p>}
