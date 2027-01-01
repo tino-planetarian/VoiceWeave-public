@@ -9,7 +9,7 @@ import { MemoryApps } from "./MemoryApps";
 import { Summary } from "./Summary";
 import { historyProblemLabels } from "./labels";
 import {
-  when, loudnessLine, gapLines, escapeLine, echoStatsLine, replyStatsLine, punctuationStatsLine, errorLine,
+  when, loudnessLine, gapLines, escapeLine, correctionLine, echoStatsLine, replyStatsLine, punctuationStatsLine, errorLine,
   slowLine,
 } from "./lines";
 
@@ -69,6 +69,9 @@ export function DiagnosticsPanel({ snapshot }: { snapshot: DiagnosticsSnapshot |
     </div>}
     {echoStatsLine(snapshot?.echo) && <div className="diagnostic-summary">
       <Help as="p" className="detail" title={echoStatsLine(snapshot?.echo)}>話しながらの認識で、前の文と同じ言葉が8文字以上続いて出た区間は、前の文を渡さずに認識し直します。同じ言葉が出なくなれば、話していない繰り返しとみて差し替えます。数字だけで、文章は残しません。</Help>
+    </div>}
+    {correctionLine(snapshot?.corrections) && <div className="diagnostic-summary">
+      <Help as="p" className="detail" title={correctionLine(snapshot?.corrections)}>「入力したあとに直した言葉を、辞書の候補に出す」がオンのときの回数です。数字だけで、文章や言葉は残しません。</Help>
     </div>}
     <MemoryApps />
     {empty && empty.attempt !== latest?.attempt && <div className="diagnostic-error" role="status">

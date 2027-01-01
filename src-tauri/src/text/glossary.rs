@@ -192,6 +192,8 @@ pub fn spelling_entries(terms: &[String]) -> Vec<crate::text::dictionary::Dictio
                 enabled: true,
                 note: String::new(),
                 hint: false,
+                near_aliases: Vec::new(),
+                near: Vec::new(),
             }
         })
         .filter(|entry| !entry.aliases.is_empty())

@@ -1,10 +1,12 @@
-//! Dictionary suggestions from the drafting model's corrections. When a draft writes a
+//! Dictionary suggestions, from the drafting model's corrections (here) and from the user's
+//! own in the text box (`corrections`). When a draft writes a
 //! glossary or dictionary term where the transcript had something else at the same place
 //! (減価焼却 → 減価償却), that pair is offered as a dictionary entry: the term
 //! with the transcript's spelling as an alias, so plain dictation (F8) writes it right next
 //! time. Nothing is registered by itself: the user presses a button for each one. The
 //! suggestions live only in memory (never written to disk or logs) and end with the app.
 
+use super::dictionary::DictionaryEntry;
 use serde::Serialize;
 use std::sync::Mutex;
 
@@ -13,6 +15,26 @@ use std::sync::Mutex;
 pub struct Candidate {
     pub term: String,
     pub alias: String,
+    /// The alias is an ordinary word too: to be replaced only near one of these.
+    pub near: Vec<String>,
+}
+
+impl Candidate {
+    fn is_same(&self, other: &Self) -> bool {
+        self.term == other.term && self.alias == other.alias
+    }
+
+    /// The dictionary has it already, or registering it would work against an entry.
+    pub fn is_known(&self, dictionary: &[DictionaryEntry]) -> bool {
+        dictionary.iter().any(|entry| {
+            // A registered word itself: replacing it would undo that.
+            (self.near.is_empty() && entry.term == self.alias)
+                || entry.aliases.contains(&self.alias)
+                || (entry.near_aliases.contains(&self.alias)
+                    && (entry.term != self.term
+                        || self.near.iter().all(|word| entry.near.contains(word))))
+        })
+    }
 }
 
 /// Texts longer than this (characters) are not compared: the alignment table grows with
@@ -25,7 +47,7 @@ const BREAKS: &[char] = &[
 
 /// For each draft character, the transcript character it was aligned with (longest
 /// common subsequence), if any.
-fn alignment(original: &[char], draft: &[char]) -> Vec<Option<usize>> {
+pub(super) fn alignment(original: &[char], draft: &[char]) -> Vec<Option<usize>> {
     let (n, m) = (original.len(), draft.len());
     let width = m + 1;
     let mut table = vec![0u16; (n + 1) * width];
@@ -128,6 +150,7 @@ pub fn find(original: &str, draft: &str, vocabulary: &[String]) -> Vec<Candidate
             out.push(Candidate {
                 term: term.clone(),
                 alias,
+                near: Vec::new(),
             });
         }
     }
@@ -142,19 +165,27 @@ pub struct CandidateStore {
 }
 
 impl CandidateStore {
-    /// Adds new suggestions, skipping aliases the dictionary already has and dismissed
-    /// ones. Returns whether anything was added.
-    pub fn add(&self, found: Vec<Candidate>, known_aliases: &[String]) -> bool {
+    /// Adds new suggestions, skipping what the dictionary already has and dismissed ones.
+    /// The same one seen near other words waits with all of them. Returns whether anything was added.
+    pub fn add(&self, found: Vec<Candidate>, dictionary: &[DictionaryEntry]) -> bool {
         let Ok(mut inner) = self.inner.lock() else {
             return false;
         };
         let (waiting, dismissed) = &mut *inner;
         let mut added = false;
         for candidate in found {
-            if known_aliases.contains(&candidate.alias)
-                || dismissed.contains(&candidate)
-                || waiting.contains(&candidate)
+            if candidate.is_known(dictionary)
+                || dismissed.iter().any(|known| known.is_same(&candidate))
             {
+                continue;
+            }
+            if let Some(same) = waiting.iter_mut().find(|known| known.is_same(&candidate)) {
+                for word in candidate.near {
+                    if !same.near.contains(&word) {
+                        same.near.push(word);
+                        added = true;
+                    }
+                }
                 continue;
             }
             waiting.insert(0, candidate);
@@ -174,8 +205,8 @@ impl CandidateStore {
     /// Removes a suggestion (registered or dismissed); a dismissed one is not offered again.
     pub fn remove(&self, candidate: &Candidate, dismissed: bool) {
         if let Ok(mut inner) = self.inner.lock() {
-            inner.0.retain(|known| known != candidate);
-            if dismissed && !inner.1.contains(candidate) {
+            inner.0.retain(|known| !known.is_same(candidate));
+            if dismissed && !inner.1.iter().any(|known| known.is_same(candidate)) {
                 inner.1.push(candidate.clone());
             }
         }
@@ -263,7 +294,8 @@ mod tests {
             found,
             vec![Candidate {
                 term: "減価償却".into(),
-                alias: "減価焼却".into()
+                alias: "減価焼却".into(),
+                near: Vec::new(),
             }]
         );
     }
@@ -317,15 +349,55 @@ mod tests {
         let one = Candidate {
             term: "掩蔽".into(),
             alias: "塩平".into(),
+            near: Vec::new(),
         };
         let two = Candidate {
             term: "赤経".into(),
             alias: "設計".into(),
+            near: Vec::new(),
         };
-        assert!(store.add(vec![one.clone(), two.clone()], &words(&["設計"])));
+        let known = entry("赤経", &["設計"]);
+        assert!(store.add(vec![one.clone(), two.clone()], &[known]));
         assert_eq!(store.list(), vec![one.clone()]);
         store.remove(&one, true);
         assert!(!store.add(vec![one.clone()], &[]));
         assert!(store.list().is_empty());
+    }
+
+    fn entry(term: &str, aliases: &[&str]) -> DictionaryEntry {
+        DictionaryEntry {
+            id: term.into(),
+            term: term.into(),
+            aliases: words(aliases),
+            enabled: true,
+            note: String::new(),
+            hint: true,
+            near_aliases: Vec::new(),
+            near: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_suggestion_with_a_condition_gathers_its_words() {
+        let near = |near: &[&str]| Candidate {
+            term: "衝".into(),
+            alias: "賞".into(),
+            near: words(near),
+        };
+        let store = CandidateStore::default();
+        assert!(store.add(vec![near(&["土星"])], &[]));
+        assert!(!store.add(vec![near(&["土星"])], &[]));
+        assert!(store.add(vec![near(&["木星"])], &[]));
+        assert_eq!(store.list(), vec![near(&["土星", "木星"])]);
+        // Registered: only another word near it is news.
+        store.remove(&near(&[]), false);
+        let mut registered = entry("衝", &[]);
+        registered.near_aliases = words(&["賞"]);
+        registered.near = words(&["土星"]);
+        let dictionary = [registered];
+        assert!(!store.add(vec![near(&["土星"])], &dictionary));
+        assert!(store.add(vec![near(&["火星"])], &dictionary));
+        // The same alias for another term would be refused.
+        assert!(near(&["本"]).is_known(&[entry("章", &["賞"])]));
     }
 }

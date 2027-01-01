@@ -3,11 +3,12 @@
 
 use super::desk::{Desk, Failure, Flow};
 use super::inbox::Interrupted;
-use super::recording::Recording;
+use super::recording::{Mode, Recording};
 use super::run::Pipeline;
 use super::streaming::StreamState;
 use crate::audio::capture::CapturedAudio;
 use crate::clock::elapsed_ms;
+use crate::desktop::input::DeliveryOutcome;
 use crate::diagnostics::{FailureCode, FailureStage, Outcome};
 use crate::pipeline::coordinator::{Action, EngineState, SessionState};
 use crate::settings::PunctuationSettings;
@@ -186,12 +187,13 @@ impl Pipeline {
                 self.desk.coordinator.delivery_done(id);
             }
             self.desk.overlay().hide();
+            // Before the app is idle again: a key pressed from then on counts.
+            self.inbox.discard();
             self.desk.follow();
             self.desk
                 .app
                 .notice("整形を取り消しました。元の文は直前の結果として残しています");
             self.desk.finish(id, Outcome::Cancelled);
-            self.inbox.discard();
             return None;
         }
         Some(if action == Action::Deliver(id) {
@@ -220,7 +222,16 @@ impl Desk {
         let text = self.coordinator.last_result.clone().unwrap_or_default();
         self.note(|report| report.timings.processing_ms = Some(elapsed_ms(processing)));
         let started = Instant::now();
-        let delivered = self.deliver(text, target, &recording.cancel).await;
+        let delivered = self.deliver(text.clone(), target, &recording.cancel).await;
+        // Words the user corrects there are offered for the dictionary. Not in a text the AI
+        // composed, nor in English: the dictionary is for what was heard in Japanese.
+        let heard = matches!(recording.mode, Mode::Plain | Mode::Polish(_));
+        if let (Some(DeliveryOutcome::SentUnverified), Some(target)) = (delivered, target) {
+            if recording.options.watch_corrections && heard {
+                let dictionary = &recording.options.dictionary;
+                self.watch.follow(&self.app, target, &text, dictionary);
+            }
+        }
         self.note(|report| report.timings.delivery_ms = Some(elapsed_ms(started)));
         let outcome = self.outcome_of(delivered);
         self.coordinator.delivery_done(id);

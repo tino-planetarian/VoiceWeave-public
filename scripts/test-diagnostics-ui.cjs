@@ -87,6 +87,15 @@ test('Esc hand-back failures are shown and copied only once one happened', () =>
   assert.match(diagnosticsText({ revision: 43, latest, last_error: null, escape: missed }), /Escを返せなかった回数/);
 });
 
+test('text boxes followed after typing are shown and copied as counts only', () => {
+  const corrections = { since: 1765000000, unreadable: 1, unchanged: 7, edited: 3, suggested: 2, slow: 0 };
+  assert.doesNotMatch(render({ revision: 44, latest, last_error: null }), /入力後の直し/);
+  const snapshot = { revision: 45, latest, last_error: null, corrections };
+  for (const shown of [render(snapshot), diagnosticsText(snapshot)]) {
+    assert.match(shown, /入力後の直しの確認（[^）]*）: 候補を出した 2 \/ 直したが候補なし 3 \/ 直しなし 7 \/ 欄を読めず 1/);
+  }
+});
+
 test('local-AI punctuation requests are shown and copied as counts only', () => {
   const calls = { asked: 5, used: 3, changed: 1, late: 1, failed: 0 };
   const stats = { since: 1765000000, recordings: 2, calls };

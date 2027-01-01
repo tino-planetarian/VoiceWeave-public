@@ -17,6 +17,8 @@ pub(super) struct Options {
     /// The text recognized while speaking is shown live.
     pub(super) live_preview: bool,
     pub(super) screen_context: bool,
+    /// The text box is followed after typing, for the words the user corrects.
+    pub(super) watch_corrections: bool,
     pub(super) paragraphs: bool,
     pub(super) remove_fillers: bool,
     pub(super) tidy_numbers: bool,
@@ -49,6 +51,7 @@ impl Default for Options {
             streaming: true,
             live_preview: false,
             screen_context: false,
+            watch_corrections: false,
             paragraphs: true,
             remove_fillers: false,
             tidy_numbers: false,
@@ -75,6 +78,7 @@ impl From<Settings> for Options {
             streaming,
             live_preview: streaming && settings.live_preview,
             screen_context: settings.screen_context,
+            watch_corrections: settings.watch_corrections,
             paragraphs: settings.paragraphs,
             remove_fillers: settings.remove_fillers,
             tidy_numbers: settings.tidy_numbers,
@@ -158,6 +162,7 @@ mod tests {
         assert!(!options.remove_fillers && !options.tidy_numbers && !options.fix_restatements);
         assert!(options.polish.is_none() && options.punctuation.is_none());
         assert!(!options.cloud && !options.screen_context && !options.live_preview);
+        assert!(!options.watch_corrections);
         // These only change how the text is laid out, or how soon it comes.
         assert!(options.streaming && options.paragraphs);
     }

@@ -93,6 +93,7 @@ const GPU_READ_AFTER: Duration = Duration::from_millis(1_500);
 impl Pipeline {
     /// Starts recording `id` for a key press.
     pub(super) fn begin(&mut self, id: Uuid, press: KeyPress, options: Options) -> Flow {
+        self.desk.watch.stop();
         let app = self.desk.app.clone();
         let screen = press
             .target

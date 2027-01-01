@@ -21,6 +21,7 @@ mod tests;
 pub use codes::*;
 pub use metrics::SessionMetrics;
 pub use report::*;
+pub use stats::Watched;
 pub use store::{DiagnosticsSnapshot, DiagnosticsStore};
 #[cfg(test)]
 use {history::HistoryProblem, record::*, stats::*};

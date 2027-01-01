@@ -3,6 +3,7 @@
 //! diagnostics. Keys and the lock go through the same doors as in the app.
 
 mod cloud;
+mod corrections;
 mod delivery;
 mod keys;
 mod polish;
@@ -208,6 +209,8 @@ fn entry(term: &str, aliases: &[&str]) -> crate::text::dictionary::DictionaryEnt
         enabled: true,
         note: String::new(),
         hint: true,
+        near_aliases: Vec::new(),
+        near: Vec::new(),
     }
 }
 

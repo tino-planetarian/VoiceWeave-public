@@ -20,8 +20,13 @@ export function addAliases(current: string[], typed: string, term: string): stri
   return next;
 }
 
-type Draft = { id: string | null; term: string; aliases: string[]; aliasInput: string; note: string; hint: boolean };
-const emptyDraft: Draft = { id: null, term: "", aliases: [], aliasInput: "", note: "", hint: true };
+type Draft = {
+  id: string | null; term: string; aliases: string[]; aliasInput: string; note: string; hint: boolean;
+  /// Misrecognitions replaced only near certain words, both as typed (split at 、).
+  conditional: boolean; nearAliases: string; near: string;
+};
+const emptyDraft: Draft = { id: null, term: "", aliases: [], aliasInput: "", note: "", hint: true,
+  conditional: false, nearAliases: "", near: "" };
 
 /// The registered words, a form for one of them, and a try-out before saving.
 export function DictionaryEditor({ entries, disabled, onChange }: {
@@ -33,7 +38,10 @@ export function DictionaryEditor({ entries, disabled, onChange }: {
   const editing = draft.id !== null;
   const pendingAliases = addAliases(draft.aliases, draft.aliasInput, draft.term);
   const duplicateTerm = !editing && entries.some((entry) => entry.term === draft.term.trim());
-  const canSave = draft.term.trim().length > 0 && !duplicateTerm
+  const nearAliases = draft.conditional ? addAliases([], draft.nearAliases, draft.term) : [];
+  const near = draft.conditional ? addAliases([], draft.near, "") : [];
+  const conditionOpen = nearAliases.length === 0 !== (near.length === 0);
+  const canSave = draft.term.trim().length > 0 && !duplicateTerm && !conditionOpen
     && (editing || entries.length < MAX_ENTRIES);
 
   const commit = () => {
@@ -45,6 +53,8 @@ export function DictionaryEditor({ entries, disabled, onChange }: {
       enabled: editing ? entries.find((e) => e.id === draft.id)?.enabled ?? true : true,
       note: draft.note.trim(),
       hint: draft.hint,
+      near_aliases: nearAliases,
+      near,
     };
     onChange(editing ? entries.map((e) => e.id === entry.id ? entry : e) : [...entries, entry]);
     setDraft(emptyDraft);
@@ -80,6 +90,21 @@ export function DictionaryEditor({ entries, disabled, onChange }: {
       </label>
       <Toggle label="聞き取りのヒントにも使う" checked={draft.hint} disabled={disabled}
         onChange={(hint) => setDraft({ ...draft, hint })}>オフにすると、聞き取りの前のヒントには使わず、置き換えと整形のAIへの説明だけに使います。話していないのに書かれる言葉（珍しい作品名など）や、ふつうの言葉と取り違えやすい言葉（Claude とクラウドなど）はオフがおすすめです。</Toggle>
+      <Toggle label="ふつうの言葉と同じ書き方を、条件つきで直す" checked={draft.conditional} disabled={disabled}
+        onChange={(conditional) => setDraft({ ...draft, conditional })}>「賞」を「衝」に直したいが、ふだんの「賞」はそのままにしたい、というときに使います。同じ文の中（前後40文字まで）に「近くにある言葉」のどれかがあるときだけ直します。「受賞」「賞金」「小さい」のような、ほかの言葉の一部は直しません。同じ文に「土星」とふだんの「賞」があると、それも直します。</Toggle>
+      {draft.conditional && <>
+        <label>
+          直したい書き方（「、」で区切る）
+          <input type="text" value={draft.nearAliases} disabled={disabled} maxLength={300} placeholder="例: 賞、章"
+            onChange={(event) => setDraft({ ...draft, nearAliases: event.target.value })} />
+        </label>
+        <label>
+          近くにある言葉（「、」で区切る）
+          <input type="text" value={draft.near} disabled={disabled} maxLength={1000} placeholder="例: 土星、木星、火星、惑星"
+            onChange={(event) => setDraft({ ...draft, near: event.target.value })} />
+        </label>
+        {conditionOpen && <p className="detail warning">「直したい書き方」と「近くにある言葉」の両方を入れてください。</p>}
+      </>}
       {draft.aliases.length > 0 && <ul className="alias-chips" aria-label="追加した誤認識">
         {draft.aliases.map((alias) => <li key={alias}>
           {alias}
@@ -100,14 +125,16 @@ export function DictionaryEditor({ entries, disabled, onChange }: {
         <thead><tr><th scope="col">語</th><th scope="col">よくある誤認識</th><th scope="col">ヒント</th><th scope="col">使う</th><th scope="col"><span className="visually-hidden">操作</span></th></tr></thead>
         <tbody>{entries.map((entry) => <tr key={entry.id} className={entry.enabled ? undefined : "disabled-entry"}>
           <td>{entry.term}{entry.note && <span className="detail entry-note">{entry.note}</span>}</td>
-          <td>{entry.aliases.length ? entry.aliases.join("、") : <span className="detail">（置き換えなし）</span>}</td>
+          <td>{entry.aliases.length || entry.near_aliases.length ? entry.aliases.join("、") : <span className="detail">（置き換えなし）</span>}
+            {entry.near_aliases.length > 0 && <span className="entry-near">{entry.near_aliases.join("、")}<span className="detail entry-note">近くに {entry.near.join("、")}</span></span>}</td>
           <td><input type="checkbox" checked={entry.hint} disabled={disabled || !entry.enabled} aria-label={`${entry.term}を聞き取りのヒントにも使う`}
             onChange={(event) => onChange(entries.map((e) => e.id === entry.id ? { ...e, hint: event.target.checked } : e))} /></td>
           <td><input type="checkbox" checked={entry.enabled} disabled={disabled} aria-label={`${entry.term}を使う`}
             onChange={(event) => onChange(entries.map((e) => e.id === entry.id ? { ...e, enabled: event.target.checked } : e))} /></td>
           <td className="row-actions">
             <button type="button" disabled={disabled}
-              onClick={() => setDraft({ id: entry.id, term: entry.term, aliases: entry.aliases, aliasInput: "", note: entry.note, hint: entry.hint })}>編集</button>
+              onClick={() => setDraft({ id: entry.id, term: entry.term, aliases: entry.aliases, aliasInput: "", note: entry.note, hint: entry.hint,
+                conditional: entry.near_aliases.length > 0, nearAliases: entry.near_aliases.join("、"), near: entry.near.join("、") })}>編集</button>
             <button type="button" disabled={disabled}
               onClick={() => onChange(entries.filter((e) => e.id !== entry.id))}>削除</button>
           </td>

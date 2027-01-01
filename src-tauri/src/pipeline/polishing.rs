@@ -193,13 +193,8 @@ impl Pipeline {
         if found.is_empty() {
             return;
         }
-        let known: Vec<String> = options
-            .dictionary
-            .iter()
-            .flat_map(|entry| entry.aliases.iter().cloned())
-            .collect();
         let app = &self.desk.app;
-        if app.candidates().add(found, &known) {
+        if app.candidates().add(found, &options.dictionary) {
             app.emit("dictionary_candidates", ());
         }
     }

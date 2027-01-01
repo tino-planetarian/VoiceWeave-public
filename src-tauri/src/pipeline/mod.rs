@@ -47,6 +47,7 @@ mod shared;
 mod streaming;
 mod text;
 mod transcript;
+mod watch;
 
 pub(crate) use host::App;
 pub use sender::PipelineSender;

@@ -51,6 +51,10 @@ pub struct Settings {
     /// recognizer and the drafting model. Off unless turned on.
     #[serde(default)]
     pub screen_context: bool,
+    /// Read the text box for up to a minute after typing, to offer the words the user
+    /// corrects there for the dictionary. Off unless turned on.
+    #[serde(default)]
+    pub watch_corrections: bool,
     /// Show the parts recognized while speaking in the recording indicator. Off unless
     /// turned on; needs `streaming`.
     #[serde(default)]
@@ -329,6 +333,7 @@ impl Default for Settings {
             streaming: true,
             paragraphs: true,
             screen_context: false,
+            watch_corrections: false,
             live_preview: false,
         }
     }
@@ -389,6 +394,17 @@ impl Settings {
             {
                 return Err(SettingsError::Invalid(
                     "辞書の誤認識の書き方が空か、100文字を超えています".into(),
+                ));
+            }
+        }
+        for entry in &self.dictionary.entries {
+            let fits = |word: &String| !word.trim().is_empty() && word.chars().count() <= 100;
+            if !entry.near_aliases.iter().chain(&entry.near).all(fits)
+                || entry.near_aliases.is_empty() != entry.near.is_empty()
+                || entry.near.len() > 50
+            {
+                return Err(SettingsError::Invalid(
+                    "辞書の条件つきの誤認識には、近くにある言葉も入れてください（それぞれ100文字、50個まで）".into(),
                 ));
             }
         }

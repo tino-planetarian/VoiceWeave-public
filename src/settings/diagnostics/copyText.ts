@@ -5,7 +5,7 @@ import {
 } from "./labels";
 import {
   seconds, when, captureLine, laterFaults, stallText, loudnessLine, peakLine, gapLines,
-  escapeLine, commitLine, memoryLines, holdLine, gpuLine, isParakeet, waitsText, echoText,
+  escapeLine, correctionLine, commitLine, memoryLines, holdLine, gpuLine, isParakeet, waitsText, echoText,
   echoStatsLine, replyText, replyStatsLine, cloudAttemptLine, fallbackText, localUsedLine, callsLine, stepsLine,
   punctuationStatsLine, errorLine, slowLine, optionalRow, rows,
 } from "./lines";
@@ -48,6 +48,8 @@ export function diagnosticsText(snapshot: DiagnosticsSnapshot | null): string {
   if (echo) lines.push("", echo);
   const replies = replyStatsLine(snapshot.replies);
   if (replies) lines.push("", replies);
+  const corrections = correctionLine(snapshot.corrections);
+  if (corrections) lines.push("", corrections);
   if (empty && empty.attempt !== latest?.attempt) {
     lines.push("", `最後に文字にならなかった録音（試行 ${empty.attempt}）${empty.loudness ? `: ${loudnessLine(empty.loudness)}` : ""}`);
   }

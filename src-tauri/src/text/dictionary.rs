@@ -1,6 +1,8 @@
 //! The user's dictionary (design §9). A term is a recognition hint; aliases are
 //! user-declared misrecognitions replaced by the term after recognition. Replacement is
 //! one left-to-right pass, longest alias first, never applied again to its own output.
+//! An alias that is an ordinary word as well (賞 for 衝) is replaced only near the words the
+//! user gave for it (土星).
 //! ASCII aliases match whole words only, so "AI" never rewrites part of "MAIL".
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +22,13 @@ pub struct DictionaryEntry {
     /// common word ("Claude" for "クラウド"); aliases and the note still apply.
     #[serde(default = "shown")]
     pub hint: bool,
+    /// Misrecognitions that are ordinary words themselves: replaced only where one of
+    /// `near` stands in the same sentence. Apart from `aliases`, so a version of the app
+    /// that does not know the condition never replaces them everywhere.
+    #[serde(default)]
+    pub near_aliases: Vec<String>,
+    #[serde(default)]
+    pub near: Vec<String>,
 }
 
 fn shown() -> bool {
@@ -90,7 +99,7 @@ pub fn notes(entries: &[DictionaryEntry]) -> Vec<String> {
 pub fn conflicting_alias(entries: &[DictionaryEntry]) -> Option<String> {
     let mut seen: Vec<(&str, &str)> = Vec::new();
     for entry in entries {
-        for alias in &entry.aliases {
+        for alias in entry.aliases.iter().chain(&entry.near_aliases) {
             match seen.iter().find(|(known, _)| *known == alias.as_str()) {
                 Some((_, term)) if *term != entry.term.as_str() => return Some(alias.clone()),
                 Some(_) => {}
@@ -105,27 +114,113 @@ fn is_word_char(c: char) -> bool {
     c.is_ascii_alphanumeric()
 }
 
+/// How far from the alias, in characters, the words of its condition are looked for: a
+/// long text may come without any 。.
+const NEAR_CHARS: usize = 40;
+
+/// The sentence around from..to: what comes before it and after it.
+pub fn sentence_around(chars: &[char], from: usize, to: usize) -> (&[char], &[char]) {
+    let ends = |c: &char| matches!(c, '。' | '！' | '？' | '!' | '?' | '\n');
+    let before = &chars[from.saturating_sub(NEAR_CHARS)..from];
+    let before = &before[before.iter().rposition(ends).map_or(0, |at| at + 1)..];
+    let after = &chars[to..(to + NEAR_CHARS).min(chars.len())];
+    let after = &after[..after.iter().position(ends).unwrap_or(after.len())];
+    (before, after)
+}
+
+pub fn is_kanji(c: char) -> bool {
+    matches!(c, '々' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}')
+}
+
+/// Whether a kanji word ends before `after`: no kana of its own follows (小さい, 上がる),
+/// only a particle or です, だ.
+fn word_ends(after: &[char]) -> bool {
+    let starts = |parts: &[&str]| {
+        parts.iter().any(|part| {
+            let part: Vec<char> = part.chars().collect();
+            after.starts_with(&part)
+        })
+    };
+    match after.first() {
+        Some('ぁ'..='ゖ') => {
+            starts(&[
+                "が", "を", "に", "は", "の", "で", "と", "も", "へ", "や", "だ", "か", "まで",
+                "より", "なら", "など", "な、", "ね", "じゃ",
+            ]) && !starts(&["がる", "がり", "がっ", "がら", "がれ", "がろ"])
+        }
+        _ => true,
+    }
+}
+
+/// Whether one of the words `near` stands around from..to. A short kanji alias must be a
+/// word there, not a part of another (受賞, 賞金, 小さい), unless `near` itself touches it (土星賞).
+fn condition_met(chars: &[char], from: usize, to: usize, near: &[Vec<char>]) -> bool {
+    let (before, after) = sentence_around(chars, from, to);
+    let holds = |text: &[char], word: &[char]| text.windows(word.len()).any(|part| part == word);
+    if !near
+        .iter()
+        .any(|word| holds(before, word) || holds(after, word))
+    {
+        return false;
+    }
+    let alias = &chars[from..to];
+    if alias.len() > 2 || !alias.iter().all(|c| is_kanji(*c)) {
+        return true;
+    }
+    let free_before = !before.last().is_some_and(|c| is_kanji(*c))
+        || near.iter().any(|word| before.ends_with(word));
+    let free_after = !after.first().is_some_and(|c| is_kanji(*c))
+        || near.iter().any(|word| after.starts_with(word));
+    free_before && free_after && word_ends(after)
+}
+
+/// One spelling to replace.
+struct Pair<'a> {
+    alias: Vec<char>,
+    term: &'a str,
+    /// Only near one of these; None: everywhere.
+    near: Option<Vec<Vec<char>>>,
+}
+
+impl<'a> Pair<'a> {
+    fn of(entry: &'a DictionaryEntry) -> impl Iterator<Item = Pair<'a>> {
+        let near: Vec<Vec<char>> = entry
+            .near
+            .iter()
+            .filter(|word| !word.is_empty())
+            .map(|word| word.chars().collect())
+            .collect();
+        let always = entry.aliases.iter().map(|alias| (alias, None));
+        let sometimes = entry
+            .near_aliases
+            .iter()
+            .map(move |alias| (alias, Some(near.clone())));
+        always
+            .chain(sometimes)
+            .filter(|(alias, _)| !alias.is_empty() && **alias != entry.term)
+            .map(|(alias, near)| Pair {
+                alias: alias.chars().collect(),
+                term: &entry.term,
+                near,
+            })
+    }
+}
+
 /// Replace declared aliases with their terms. Returns the text and the replacement count.
 pub fn apply_aliases(text: &str, entries: &[DictionaryEntry]) -> (String, usize) {
-    let mut pairs: Vec<(Vec<char>, &str)> = entries
+    let mut pairs: Vec<Pair> = entries
         .iter()
         .filter(|entry| entry.enabled)
-        .flat_map(|entry| {
-            entry
-                .aliases
-                .iter()
-                .filter(|alias| !alias.is_empty() && **alias != entry.term)
-                .map(move |alias| (alias.chars().collect::<Vec<char>>(), entry.term.as_str()))
-        })
+        .flat_map(Pair::of)
         .collect();
     // Longest first, so "音声入力アプリ" wins over "音声入力".
-    pairs.sort_by_key(|(alias, _)| std::cmp::Reverse(alias.len()));
+    pairs.sort_by_key(|pair| std::cmp::Reverse(pair.alias.len()));
     let chars: Vec<char> = text.chars().collect();
     let mut output = String::with_capacity(text.len());
     let mut replaced = 0;
     let mut i = 0;
     while i < chars.len() {
-        let matched = pairs.iter().find(|(alias, _)| {
+        let matched = pairs.iter().find(|Pair { alias, near, .. }| {
             let end = i + alias.len();
             if end > chars.len() || chars[i..end] != alias[..] {
                 return false;
@@ -135,10 +230,13 @@ pub fn apply_aliases(text: &str, entries: &[DictionaryEntry]) -> (String, usize)
             let ends_word = alias.last().copied().is_some_and(is_word_char);
             let before_ok = !starts_word || i == 0 || !is_word_char(chars[i - 1]);
             let after_ok = !ends_word || end == chars.len() || !is_word_char(chars[end]);
-            before_ok && after_ok
+            let near_ok = near
+                .as_ref()
+                .is_none_or(|near| condition_met(&chars, i, end, near));
+            before_ok && after_ok && near_ok
         });
         match matched {
-            Some((alias, term)) => {
+            Some(Pair { alias, term, .. }) => {
                 output.push_str(term);
                 i += alias.len();
                 replaced += 1;
@@ -363,7 +461,56 @@ mod tests {
             term: term.into(),
             aliases: aliases.iter().map(|alias| (*alias).into()).collect(),
             enabled,
+            near_aliases: Vec::new(),
+            near: Vec::new(),
         }
+    }
+
+    #[test]
+    fn an_ordinary_word_is_replaced_only_near_the_given_words() {
+        let mut opposition = entry("衝", &[], true);
+        opposition.near_aliases = vec!["賞".into(), "小".into(), "上".into()];
+        opposition.near = vec!["土星".into(), "木星".into()];
+        let entries = [opposition, entry("皆既日食", &["回帰日食"], true)];
+        for (heard, written) in [
+            ("土星が賞を迎えます。", "土星が衝を迎えます。"),
+            ("賞になるのは木星です。", "衝になるのは木星です。"),
+            ("土星賞と回帰日食です。", "土星衝と皆既日食です。"),
+            // Elsewhere it is the ordinary word.
+            ("賞を受けました。", "賞を受けました。"),
+            (
+                "土星を見ました。賞を受けました。",
+                "土星を見ました。賞を受けました。",
+            ),
+            ("火星が賞を迎えます。", "火星が賞を迎えます。"),
+            ("土星が小を迎えます。", "土星が衝を迎えます。"),
+            ("今年の土星の小", "今年の土星の衝"),
+            ("土星は小だから見やすい。", "土星は衝だから見やすい。"),
+            // Part of another word.
+            ("土星は小さい。", "土星は小さい。"),
+            ("土星の小さな衛星です。", "土星の小さな衛星です。"),
+            ("土星が上がります。", "土星が上がります。"),
+            (
+                "土星の写真で受賞し、賞金を得た。",
+                "土星の写真で受賞し、賞金を得た。",
+            ),
+        ] {
+            assert_eq!(apply_aliases(heard, &entries).0, written);
+        }
+        // Too far away in a text without marks.
+        let far = format!("土星{}賞です", "あ".repeat(NEAR_CHARS));
+        assert_eq!(apply_aliases(&far, &entries).0, far);
+    }
+
+    #[test]
+    fn an_entry_from_before_the_conditions_has_none() {
+        let old = r#"{"id":"1","term":"衝","aliases":[],"enabled":true}"#;
+        let read: DictionaryEntry = serde_json::from_str(old).unwrap();
+        assert!(read.near_aliases.is_empty() && read.near.is_empty());
+        let mut a = entry("衝", &[], true);
+        a.near_aliases = vec!["賞".into()];
+        let b = entry("章", &["賞"], true);
+        assert_eq!(conflicting_alias(&[a, b]), Some("賞".into()));
     }
 
     #[test]

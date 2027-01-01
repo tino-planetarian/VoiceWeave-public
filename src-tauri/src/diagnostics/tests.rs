@@ -47,8 +47,8 @@ fn later_success_preserves_error_and_keeps_only_latest_attempt() {
     assert_eq!(state.revision, 21);
     let json = serde_json::to_value(store.snapshot()).unwrap();
     // revision, latest, last_error, last_empty, recent_errors, recent_slow, gaps, escape,
-    // punctuation, echo, summary, history_problem
-    assert_eq!(json.as_object().unwrap().len(), 13);
+    // punctuation, echo, replies, corrections, summary, history_problem
+    assert_eq!(json.as_object().unwrap().len(), 14);
     assert!(state.last_empty.is_none());
     assert!(json.get("history").is_none());
     assert_eq!(state.summary.attempts, 20);
@@ -81,6 +81,32 @@ fn escape_release_counts_survive_a_restart_and_older_files_read_zero() {
     let _ = std::fs::remove_file(&path);
     assert_eq!(older.escape, EscapeStats::default());
     assert_eq!(older.history_problem, None);
+}
+
+#[test]
+fn followed_text_boxes_are_counted_and_survive_a_restart() {
+    let path = std::env::temp_dir().join(format!("vw-history-{}.json", Uuid::new_v4()));
+    let store = DiagnosticsStore::with_history(path.clone());
+    for watched in [
+        Watched::Suggested,
+        Watched::Suggested,
+        Watched::Edited,
+        Watched::Unchanged,
+        Watched::Unreadable,
+        Watched::Slow,
+    ] {
+        store.corrections_watched(watched);
+    }
+    let restarted = DiagnosticsStore::with_history(path.clone()).snapshot();
+    let stats = restarted.corrections;
+    assert!(stats.since > 0);
+    assert_eq!(stats, store.snapshot().corrections);
+    assert_eq!((stats.suggested, stats.edited, stats.slow), (2, 1, 1));
+    assert_eq!((stats.unchanged, stats.unreadable), (1, 1));
+    std::fs::write(&path, br#"{"schema_version":1,"errors":[],"slow":[]}"#).unwrap();
+    let older = DiagnosticsStore::with_history(path.clone()).snapshot();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(older.corrections, CorrectionStats::default());
 }
 
 #[test]

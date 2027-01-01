@@ -249,6 +249,52 @@ impl EscapeStats {
     }
 }
 
+/// What came of following a text box after typing (`pipeline::watch`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Watched {
+    /// The typed text could not be read there.
+    Unreadable,
+    Unchanged,
+    /// Edited, with nothing new to suggest.
+    Edited,
+    Suggested,
+    /// Given up: reading took too long.
+    Slow,
+}
+
+/// Counts of Watched, kept across restarts.
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct CorrectionStats {
+    /// When counting began (Unix seconds; 0: nothing counted yet).
+    #[serde(default)]
+    pub since: u64,
+    #[serde(default)]
+    pub unreadable: u64,
+    #[serde(default)]
+    pub unchanged: u64,
+    #[serde(default)]
+    pub edited: u64,
+    #[serde(default)]
+    pub suggested: u64,
+    #[serde(default)]
+    pub slow: u64,
+}
+
+impl CorrectionStats {
+    pub(super) fn count(&mut self, watched: Watched, now: u64) {
+        begin(&mut self.since, now);
+        let slot = match watched {
+            Watched::Unreadable => &mut self.unreadable,
+            Watched::Unchanged => &mut self.unchanged,
+            Watched::Edited => &mut self.edited,
+            Watched::Suggested => &mut self.suggested,
+            Watched::Slow => &mut self.slow,
+        };
+        *slot += 1;
+    }
+}
+
 /// PunctuationCalls summed over recordings, kept across restarts.
 #[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]

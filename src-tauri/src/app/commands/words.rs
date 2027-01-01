@@ -48,7 +48,8 @@ pub(crate) fn remove_dictionary_candidate(
     alias: String,
     dismissed: bool,
 ) {
-    store.remove(&Candidate { term, alias }, dismissed);
+    let near = Vec::new();
+    store.remove(&Candidate { term, alias, near }, dismissed);
 }
 
 /// Names often on the screen, offered for the field glossary (in memory only).

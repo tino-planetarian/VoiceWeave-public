@@ -6,6 +6,7 @@ use super::inbox::{Command, Inbox};
 use super::phase::Phase;
 use super::recognizer::Recognizer;
 use super::shared::Shared;
+use super::watch::Watch;
 use crate::audio::capture::{AudioTap, BackendKind};
 use crate::audio::recording::{CaptureDispatchError, CaptureEvent, CaptureService};
 use crate::desktop::input::Target;
@@ -30,6 +31,8 @@ pub(super) struct Desk {
     pub(super) app: App,
     pub(super) shared: Arc<Shared>,
     pub(super) coordinator: Coordinator,
+    /// The text box followed after the last text was typed.
+    pub(super) watch: Watch,
     phase: Phase,
     /// Locked only because its receiver cannot be shared between threads, while the
     /// pipeline's task may move between them.
@@ -64,6 +67,7 @@ impl Desk {
     pub(super) fn new(app: App, shared: Arc<Shared>, capture: CaptureService) -> Self {
         Self {
             phase: Phase::new(app.clone(), shared.clone()),
+            watch: Watch::default(),
             app,
             shared,
             coordinator: Coordinator::default(),

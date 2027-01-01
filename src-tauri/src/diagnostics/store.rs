@@ -4,7 +4,8 @@ use super::history::{self, push_recent, History, HistoryProblem, HISTORY_VERSION
 use super::record::{ErrorRecord, SlowRecord};
 use super::report::{AttemptReport, EmptyReport, FailureReport};
 use super::stats::{
-    EchoStats, EscapeStats, GapStats, PunctuationStats, ReplyStats, SessionSummary, SummaryTimes,
+    CorrectionStats, EchoStats, EscapeStats, GapStats, PunctuationStats, ReplyStats,
+    SessionSummary, SummaryTimes, Watched,
 };
 use super::Outcome;
 use crate::clock::unix_now;
@@ -37,6 +38,8 @@ pub struct DiagnosticsSnapshot {
     pub echo: EchoStats,
     /// Replies at the end checked against the audio, kept across restarts (from 0.3.31).
     pub replies: ReplyStats,
+    /// Text boxes followed after typing, kept across restarts (from 0.3.34).
+    pub corrections: CorrectionStats,
     /// Counts and duration statistics since start. No per-attempt records or text.
     pub summary: SessionSummary,
     /// The history file could not be read or written (None: fine).
@@ -85,6 +88,7 @@ impl DiagnosticsStore {
                     punctuation: history.punctuation,
                     echo: history.echo,
                     replies: history.replies,
+                    corrections: history.corrections,
                     history_problem: problem,
                     ..DiagnosticsSnapshot::default()
                 },
@@ -133,6 +137,11 @@ impl DiagnosticsStore {
     /// Count how giving Esc back before input went.
     pub fn escape_released(&self, result: EscapeRelease) -> DiagnosticsSnapshot {
         self.update(|state| state.snapshot.escape.count(result, unix_now()))
+    }
+
+    /// A text box was followed after typing.
+    pub fn corrections_watched(&self, watched: Watched) -> DiagnosticsSnapshot {
+        self.update(|state| state.snapshot.corrections.count(watched, unix_now()))
     }
 
     pub fn failed(&self, report: FailureReport) -> DiagnosticsSnapshot {
@@ -192,6 +201,7 @@ impl State {
             punctuation: snapshot.punctuation,
             echo: snapshot.echo,
             replies: snapshot.replies,
+            corrections: snapshot.corrections,
         })
         .ok()?;
         Some(Pending {

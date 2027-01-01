@@ -51,6 +51,11 @@ paragraphs: boolean,
  */
 screen_context: boolean, 
 /**
+ * Read the text box for up to a minute after typing, to offer the words the user
+ * corrects there for the dictionary. Off unless turned on.
+ */
+watch_corrections: boolean, 
+/**
  * Show the parts recognized while speaking in the recording indicator. Off unless
  * turned on; needs `streaming`.
  */

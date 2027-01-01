@@ -649,6 +649,8 @@ mod tests {
             DictionaryEntry {
                 note: String::new(),
                 hint: true,
+                near_aliases: Vec::new(),
+                near: Vec::new(),
                 id: "1".into(),
                 term: "Claude".into(),
                 aliases: vec!["AI".into(), "ですが".into()],
@@ -657,6 +659,8 @@ mod tests {
             DictionaryEntry {
                 note: String::new(),
                 hint: true,
+                near_aliases: Vec::new(),
+                near: Vec::new(),
                 id: "2".into(),
                 term: "".into(),
                 aliases: vec!["の".into(), "".into()],

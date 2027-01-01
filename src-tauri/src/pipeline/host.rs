@@ -4,6 +4,7 @@
 //! the clipboard (`App::Fake`).
 
 use crate::cloud::{CloudError, CloudTrace};
+use crate::desktop::field::{Field, Look};
 use crate::desktop::hotkeys::HotkeyService;
 use crate::desktop::input::{DeliveryOutcome, Target};
 use crate::desktop::overlay::RecordingOverlay;
@@ -352,6 +353,15 @@ impl App {
         }
     }
 
+    /// The text box typed into, to be read by the calling thread; None: Windows gives none.
+    pub(super) fn typed_field(&self, target: Target) -> Option<TypedField> {
+        match self {
+            App::Tauri(_) => Field::of(target).map(TypedField::Window),
+            #[cfg(test)]
+            App::Fake(fake) => Some(TypedField::Fake(fake.clone())),
+        }
+    }
+
     /// The NVIDIA GPU's memory now, None without one (blocking).
     pub(crate) fn gpu_memory(&self) -> Option<GpuMemory> {
         match self {
@@ -401,6 +411,24 @@ impl App {
             App::Tauri(_) => crate::desktop::input::deliver(text, target, &|| cancel.cancelled()),
             #[cfg(test)]
             App::Fake(fake) => fake.deliver(text, target, cancel),
+        }
+    }
+}
+
+/// The text box typed into; a test's shows what its script says.
+pub(super) enum TypedField {
+    Window(Field),
+    #[cfg(test)]
+    Fake(Arc<super::fake::FakeApp>),
+}
+
+impl TypedField {
+    /// None: the typed text is not to be seen (yet).
+    pub(super) fn look(&mut self, holds: &dyn Fn(&str) -> bool) -> Option<Look> {
+        match self {
+            TypedField::Window(field) => field.look(holds),
+            #[cfg(test)]
+            TypedField::Fake(fake) => fake.look_at_field(),
         }
     }
 }

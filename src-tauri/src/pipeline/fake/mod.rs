@@ -8,6 +8,7 @@ mod ollama;
 use super::cancel::CancelToken;
 use super::draft::DraftError;
 use crate::cloud::CloudError;
+use crate::desktop::field::Look;
 use crate::desktop::input::{CopiedReason, DeliveryOutcome, Target};
 use crate::diagnostics::{AttemptReport, CloudDraft, DiagnosticsStore};
 use crate::gpu::GpuMemory;
@@ -67,6 +68,8 @@ pub(crate) struct FakeApp {
     pub(crate) copied: Mutex<Option<String>>,
     /// The texts of the windows on the screen.
     pub(crate) screen: Mutex<Vec<String>>,
+    /// What the text box shows after the next texts were typed, look by look.
+    field: Mutex<VecDeque<Look>>,
     pub(crate) cloud: Mutex<VecDeque<CloudAnswer>>,
     pub(super) drafts: Mutex<VecDeque<FakeDraft>>,
     /// What typing or copying comes to next, in place of success.
@@ -129,6 +132,7 @@ impl FakeApp {
             escape_kept: AtomicBool::new(false),
             copied: Mutex::new(None),
             screen: Mutex::new(Vec::new()),
+            field: Mutex::new(VecDeque::new()),
             cloud: Mutex::new(VecDeque::new()),
             drafts: Mutex::new(VecDeque::new()),
             deliveries: Mutex::new(VecDeque::new()),
@@ -303,6 +307,15 @@ impl FakeApp {
             }
             None => Err(CloudError::Unreachable),
         }
+    }
+
+    pub(crate) fn field_shows(&self, looks: &[Look]) {
+        *self.field.lock().expect("fake field") = looks.iter().cloned().collect();
+    }
+
+    pub(crate) fn look_at_field(&self) -> Option<Look> {
+        self.record("field_read", &());
+        self.field.lock().expect("fake field").pop_front()
     }
 
     pub(super) fn write_draft(&self, original: &str) -> FakeDraft {

@@ -47,8 +47,8 @@ const settings: Settings = {
   input_device: { kind: "system_default" }, autostart: false,
   dictionary: {
     entries: [
-      { id: "1", term: "Claude", aliases: ["クロード"], enabled: true, note: "", hint: true },
-      { id: "2", term: "VoiceWeave", aliases: ["ボイスウィーブ"], enabled: true, note: "", hint: true },
+      { id: "1", term: "Claude", aliases: ["クロード"], enabled: true, note: "", hint: true, near_aliases: [], near: [] },
+      { id: "2", term: "VoiceWeave", aliases: ["ボイスウィーブ"], enabled: true, note: "", hint: true, near_aliases: [], near: [] },
     ],
     glossary: "VoiceWeave、Whisper、Groq、Ollama、ChatGPT\n議事録、見積書、請求書、稟議書、打ち合わせ\n",
   },
@@ -59,7 +59,7 @@ const settings: Settings = {
     profile: "", fallback: true, compose_enabled: true, compose_shortcut: "Shift+F9", compose_clipboard: false,
   },
   punctuation: { mode: "rules", model: "gemma3:4b", auto_rules_when_low_memory: true },
-  paragraphs: true, screen_context: false, streaming: true, live_preview: false, check_updates: true,
+  paragraphs: true, screen_context: false, watch_corrections: false, streaming: true, live_preview: false, check_updates: true,
 };
 
 const engine: EngineStatus = {
@@ -68,8 +68,8 @@ const engine: EngineStatus = {
 };
 
 const replies: Record<string, unknown> = {
-  "plugin:app|version": "0.3.33",
-  probe_worker: { version: "0.3.33" },
+  "plugin:app|version": "0.3.34",
+  probe_worker: { version: "0.3.34" },
   get_settings: { settings, recovered: false },
   hotkey_status: { record: true, repaste: true, polish: scene === "polish", compose: scene === "polish", english: false },
   development_build: false, input_probe_enabled: false, capture_probe_enabled: true,
@@ -80,7 +80,7 @@ const replies: Record<string, unknown> = {
     { preset: "accurate", files_present: false, location: null },
     { preset: "parakeet-ja", files_present: false, location: null },
   ],
-  update_status: { current: "0.3.33", newer: params.get("newer") },
+  update_status: { current: "0.3.34", newer: params.get("newer") },
   autostart_status: { supported: true, registered: false },
   list_input_devices: [{ id: "mic", name: "マイク (USB Audio Device)", is_default: true }],
   model_setup_status: { installing: false },
@@ -89,7 +89,7 @@ const replies: Record<string, unknown> = {
   api_key_status: { openai: keys, anthropic: false, groq: keys },
   ollama_status: { state: "ready", models: ["qwen2.5:7b", "gemma3:4b"] },
   polish_models: ["qwen2.5:7b", "gemma3:4b"],
-  dictionary_candidates: [], screen_word_candidates: [],
+  dictionary_candidates: params.get("offer") ? [{ term: "Ollama", alias: "オラマ", near: [] }, { term: "衝", alias: "賞", near: ["土星"] }] : [], screen_word_candidates: [],
   preview_dictionary: { text: "", replacements: 0, hints: [] },
 };
 mockIPC((cmd, payload) => {

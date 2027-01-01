@@ -2,6 +2,7 @@
 import type { CaptureFault } from "../../shared/bindings/CaptureFault";
 import type { CloudError } from "../../shared/bindings/CloudError";
 import type { CloudTrace } from "../../shared/bindings/CloudTrace";
+import type { CorrectionStats } from "../../shared/bindings/CorrectionStats";
 import type { EchoChecks } from "../../shared/bindings/EchoChecks";
 import type { ReplyChecks } from "../../shared/bindings/ReplyChecks";
 import type { ReplyStats } from "../../shared/bindings/ReplyStats";
@@ -136,6 +137,11 @@ export const replyText = (checks: ReplyChecks) => `${checks.checked} 回調べ�
 export function replyStatsLine(stats: ReplyStats | undefined) {
   if (!stats?.checks.checked) return "";
   return `文末の返事・決まり文句の集計（${when(stats.since)} から）: ${replyText(stats.checks)}`;
+}
+// Text boxes followed after typing, for the words the user corrects (from 0.3.34).
+export function correctionLine(stats: CorrectionStats | undefined) {
+  if (!stats || stats.since === 0) return null;
+  return `入力後の直しの確認（${when(stats.since)} から）: 候補を出した ${stats.suggested} / 直したが候補なし ${stats.edited} / 直しなし ${stats.unchanged} / 欄を読めず ${stats.unreadable} / 読み取りが遅く中止 ${stats.slow}`;
 }
 export function echoStatsLine(stats: EchoStats | undefined) {
   if (!stats || stats.since === 0) return null;

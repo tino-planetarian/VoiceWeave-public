@@ -18,3 +18,4 @@ logs/
 .env.*
 *.egg-info/
 .codex-remote-attachments/
+scripts/eval/edit-readback-result.txt

@@ -11,4 +11,10 @@ note: string,
  * otherwise write where they were never said (an unusual title) or confuse with a
  * common word ("Claude" for "クラウド"); aliases and the note still apply.
  */
-hint: boolean, };
+hint: boolean, 
+/**
+ * Misrecognitions that are ordinary words themselves: replaced only where one of
+ * `near` stands in the same sentence. Apart from `aliases`, so a version of the app
+ * that does not know the condition never replaces them everywhere.
+ */
+near_aliases: Array<string>, near: Array<string>, };
