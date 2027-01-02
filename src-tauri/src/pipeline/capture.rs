@@ -216,6 +216,7 @@ impl Desk {
         report.capture_callbacks = Some(diagnostics.callbacks);
         report.callback_wait_ms = Some(diagnostics.longest_wait_ms);
         report.input_frames = Some(diagnostics.frames);
+        report.microphone = diagnostics.microphone;
         if let Ok(audio) = result {
             report.timings.audio_duration_ms = Some(audio.samples.len() as u64 / 16);
             report.loudness = Some(loudness(&audio.samples));
@@ -325,6 +326,7 @@ mod tests {
             later_faults: 0,
             longest_wait_ms: 0,
             fault_wait_ms: None,
+            microphone: None,
             timings: crate::audio::capture::CaptureStopTimings {
                 began: std::time::Instant::now(),
                 stream_stop_ms: 0,

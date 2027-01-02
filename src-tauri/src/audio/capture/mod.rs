@@ -9,7 +9,7 @@ mod samples;
 mod shared;
 mod waits;
 
-pub use devices::{input_devices, InputDeviceInfo};
+pub use devices::{input_devices, InputDeviceInfo, Microphone, MicrophoneKind};
 pub use faults::{backend_kind, BackendKind, FirstFault, MAX_STARTUP_XRUNS};
 pub use priority::prepare_capture_priority;
 pub use resample::resample_mono;
@@ -55,6 +55,8 @@ pub struct CaptureStopTimings {
 
 pub struct AudioCapture {
     stream: Stream,
+    device: cpal::Device,
+    microphone: Option<Microphone>,
     shared: Arc<Shared>,
     sample_rate: u32,
 }
@@ -207,9 +209,20 @@ impl AudioCapture {
             .map_err(|error| AudioError::PlayStreamFailed(error.kind()))?;
         Ok(Self {
             stream,
+            device,
+            microphone: None,
             shared,
             sample_rate,
         })
+    }
+
+    /// Notes which microphone this is, once the recording runs: asking takes a moment.
+    pub fn identify(&mut self) {
+        self.microphone = Microphone::of(&self.device);
+    }
+
+    pub fn microphone(&self) -> Option<Microphone> {
+        self.microphone
     }
 
     pub fn level(&self) -> f32 {

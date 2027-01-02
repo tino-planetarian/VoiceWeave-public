@@ -14,6 +14,8 @@ import type { GpuMemory } from "../../shared/bindings/GpuMemory";
 import type { Loudness } from "../../shared/bindings/Loudness";
 import type { MemoryHold } from "../../shared/bindings/MemoryHold";
 import type { MemoryState } from "../../shared/bindings/MemoryState";
+import type { Microphone } from "../../shared/bindings/Microphone";
+import type { MicrophoneStats } from "../../shared/bindings/MicrophoneStats";
 import type { PeakDetail } from "../../shared/bindings/PeakDetail";
 import type { PunctuationCalls } from "../../shared/bindings/PunctuationCalls";
 import type { PunctuationStats } from "../../shared/bindings/PunctuationStats";
@@ -23,7 +25,7 @@ import type { SlowRecord } from "../../shared/bindings/SlowRecord";
 import type { StopWaits } from "../../shared/bindings/StopWaits";
 import type { Timings } from "../../shared/bindings/Timings";
 import {
-  captureFaultLabels, localModelLabels, cloudFallbackLabels, markLabels, cloudStepLabels,
+  captureFaultLabels, localModelLabels, microphoneLabels, cloudFallbackLabels, markLabels, cloudStepLabels,
   reasonLabels, modelLabels, stageLabels, stopDuringLabels, bandLabels,
 } from "./labels";
 
@@ -121,6 +123,18 @@ export function gpuLine(gpu: GpuMemory) {
     + (free < LOW_FREE_MB ? "（空きが少なく、認識が遅くなったり止まったりするおそれ）" : "");
 }
 
+// --- The microphone: its connection and a number, never its name ---
+export function microphoneName(microphone: Microphone, stats: MicrophoneStats | null | undefined) {
+  const known = stats?.microphones.find((entry) => entry.microphone.key === microphone.key && entry.microphone.kind === microphone.kind);
+  return `${microphoneLabels[microphone.kind] ?? "マイク"}${known?.number ?? ""}`;
+}
+export function microphoneLines(stats: MicrophoneStats | null | undefined) {
+  return (stats?.microphones ?? []).map(({ microphone, gaps, last_at }) =>
+    `${microphoneName(microphone, stats)}: 録音 ${gaps.recordings} 回 · 途中の音切れ ${gaps.mid_gaps} 回 · 開始直後の欠落 ${gaps.start_gaps} 回`
+      + (gaps.start_failures + gaps.other_faults > 0 ? ` · 開始時の失敗 ${gaps.start_failures} 回 · ほかの録音障害 ${gaps.other_faults} 回` : "")
+      + ` · 最後に使用 ${when(last_at)}`);
+}
+
 // --- Recognition: here or in the cloud, and the wait after the stop ---
 // Whisper's fast/full 30-second path does not exist for Parakeet; the row would mislead.
 export const isParakeet = (model: string) => model === "parakeet" || model === "parakeet_en";
@@ -201,7 +215,7 @@ export function punctuationStatsLine(stats: PunctuationStats | undefined) {
 
 // --- The kept errors and slow recordings ---
 const runLabel = (earlier: boolean) => earlier ? "（前回までの起動）" : "";
-export function errorLine(record: { at: number; earlier_run: boolean; report: FailureReport }) {
+export function errorLine(record: { at: number; earlier_run: boolean; report: FailureReport }, microphones?: MicrophoneStats | null) {
   const { report } = record;
   const position = report.fault_position ? ` · 録音開始から ${(report.fault_position.audio_ms / 1000).toFixed(2)} 秒${laterFaults(report.fault_position.later_faults)}${stallText(report.fault_position.fault_wait_ms)}` : "";
   const memory = report.memory ? ` · メモリ ${report.memory.load_percent}%（仮想 ${report.memory.commit_percent}%）` : "";
@@ -211,15 +225,16 @@ export function errorLine(record: { at: number; earlier_run: boolean; report: Fa
   ].filter(Boolean).map((part) => ` · ${part}`).join("");
   const peak = peakShort(report.peak);
   const hold = holdShort(report.memory_hold);
-  return `${when(record.at)}${runLabel(record.earlier_run)} 試行 ${report.attempt}: ${stageLabels[report.stage] ?? report.stage} / ${report.code}${report.backend_kind ? ` / ${report.backend_kind}` : ""}${position}${memory}${peak ? ` · ${peak}` : ""}${hold ? ` · ${hold}` : ""}${cloud}`;
+  return `${when(record.at)}${runLabel(record.earlier_run)} 試行 ${report.attempt}: ${stageLabels[report.stage] ?? report.stage} / ${report.code}${report.backend_kind ? ` / ${report.backend_kind}` : ""}${position}${memory}${peak ? ` · ${peak}` : ""}${hold ? ` · ${hold}` : ""}${report.microphone ? ` · ${microphoneName(report.microphone, microphones)}` : ""}${cloud}`;
 }
-export function slowLine(record: SlowRecord) {
+export function slowLine(record: SlowRecord, microphones?: MicrophoneStats | null) {
   const parts = [`${when(record.at)}${runLabel(record.earlier_run)} 試行 ${record.attempt}: ${seconds(record.stop_to_complete_ms)}`, modelLabels[record.model]];
   if (record.audio_ms != null) parts.push(`録音 ${(record.audio_ms / 1000).toFixed(1)} 秒`);
   if (record.worker_ms != null) parts.push(`認識の往復 ${seconds(record.worker_ms)}`);
   if (record.path === "short_fallback") parts.push(`通常処理に切り替え${record.fallback_reason ? `（${reasonLabels[record.fallback_reason]}）` : ""}`);
   if (record.memory) parts.push(`メモリ ${record.memory.load_percent}%（空き ${(record.memory.available_mb / 1024).toFixed(1)} GB、仮想 ${record.memory.commit_percent}%）`);
   if (record.gpu) parts.push(`GPU空き ${((record.gpu.total_mb - record.gpu.used_mb) / 1024).toFixed(1)} GB${record.gpu.ollama ? "（Ollama使用中）" : ""}`);
+  if (record.microphone) parts.push(microphoneName(record.microphone, microphones));
   const peak = peakShort(record.peak);
   if (peak) parts.push(peak);
   if (record.retry_ms != null) parts.push(`再準備 ${seconds(record.retry_ms)}`);

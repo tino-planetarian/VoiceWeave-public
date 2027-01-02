@@ -3,7 +3,8 @@
 
 use super::record::{ErrorRecord, SlowRecord};
 use super::stats::{
-    CorrectionStats, EchoStats, EscapeStats, GapStats, PunctuationStats, ReplyStats,
+    CorrectionStats, EchoStats, EscapeStats, GapStats, MicrophoneStats, PunctuationStats,
+    ReplyStats,
 };
 use crate::clock::unix_now;
 use serde::de::DeserializeOwned;
@@ -42,6 +43,7 @@ pub(super) struct History {
     pub(super) errors: Vec<ErrorRecord>,
     pub(super) slow: Vec<SlowRecord>,
     pub(super) gaps: GapStats,
+    pub(super) microphones: MicrophoneStats,
     pub(super) escape: EscapeStats,
     pub(super) punctuation: PunctuationStats,
     pub(super) echo: EchoStats,
@@ -61,6 +63,8 @@ struct StoredHistory {
     slow: Vec<Value>,
     #[serde(default)]
     gaps: Option<Value>,
+    #[serde(default)]
+    microphones: Option<Value>,
     #[serde(default)]
     escape: Option<Value>,
     #[serde(default)]
@@ -105,6 +109,7 @@ fn read(path: &Path) -> Result<Option<History>, ReadProblem> {
         errors: each(stored.errors),
         slow: each(stored.slow),
         gaps: one(stored.gaps),
+        microphones: one(stored.microphones),
         escape: one(stored.escape),
         punctuation: one(stored.punctuation),
         echo: one(stored.echo),

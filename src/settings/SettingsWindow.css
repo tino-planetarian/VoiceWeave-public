@@ -139,7 +139,6 @@ progress { width: 100%; accent-color: var(--accent); }
 /* Said by a mark as well, never by colour alone. */
 .detail.warning::before, .status:not(.ok)::before, .field-error::before { content: "⚠ "; font-family: "Segoe UI Symbol", sans-serif; }
 .status.ok::before { content: "✓ "; }
-.tag { display: inline-block; margin-right: 8px; padding: 0 7px; border: 1px solid var(--accent); border-radius: 999px; color: var(--on-surface); font-weight: 700; }
 
 /* Supplementary explanations, folded until 「詳しく」 is pressed (Help.tsx); the button
    stays beside the name it explains. */

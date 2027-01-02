@@ -58,12 +58,12 @@ export function BasicTab({ form, facts, engine, recognition, hotkeys, models, gp
       <Group id="wording-title" title="話した言葉の整え方">
       <Toggle label="言いよどみ（「えーと、」「あのー、」など）を取り除く" {...form.toggle("remove_fillers")}>文の切れ目に単独で出たものだけを取り除き、「あの山」のような意味のある言葉は残します。</Toggle>
       <Toggle label="言い直し（「3時、いや4時」など）を、直した方だけにする" {...form.toggle("fix_restatements")}>数字と単位、今日・明日などの日、曜日が、同じ種類で言い直されたときだけ働きます。「いやな予感」のような言葉はそのままです。</Toggle>
-      <Toggle label="漢数字＋単位を数字にする（「二千二十六年」→「2026年」）" {...form.toggle("tidy_numbers")}>年・月・日・時・分・円・個などの単位が後ろに付くときだけ変えます。「一緒」「十分」「三日月」のような言葉はそのままです。試験中の機能です。</Toggle>
+      <Toggle label="漢数字＋単位を数字にする（「二千二十六年」→「2026年」）" {...form.toggle("tidy_numbers")}>年・月・日・時・分・円・個などの単位が後ろに付くときだけ変えます。「一緒」「十分」「三日月」のような言葉はそのままです。</Toggle>
       <Toggle label="長い文章を、話題の切れ目（「まず」「次に」「ところで」など）で段落に分ける" {...form.toggle("paragraphs")} />
       <PunctuationFields form={form} settings={settings} gpuMissing={gpu.missing} />
       </Group>
       <Group id="screen-title" title="画面の言葉">
-      <Toggle label="画面の言葉を、聞き取りと整形の手がかりにする（試験中）" {...form.toggle("screen_context")}
+      <Toggle label="画面の言葉を、聞き取りと整形の手がかりにする" {...form.toggle("screen_context")}
         note="画面に見えている文字を読みます（保存しません）。整形で外部のAIを使うときは、画面の文字（最大2000字）もそのAIへ送られます。クラウド認識のヒントをオンにしたときは、画面に出ていた登録語がGroqへ送られます。">録音を始めたときに、入力先と、画面に見えているウィンドウ（最大3つ）の表示中の文字を読みます（メニュー・タブ・ボタン・パスワード欄は読みません）。ふだんの入力では、用語集と辞書の言葉のうち画面に出ているものだけを聞き取りのヒントにします（認識をPC内で行うときは、PC内だけで使います。認識を「クラウド（Groq）」にしているときは、「クラウド認識に添えるヒント」をオンにした場合だけ、Groqへ送られます）。整形モードでは、画面の文字の一部（最大2000字）を、整形に使うAIへ参考として渡します。整形に外部のAIを選んでいるときは、画面に映っているメール・Webページ・PC内のAIで作った文なども含めて、その文字がそのサービスへ送られます。読んだ文字は保存しません（拾った用語は診断タブで確認できます）。</Toggle>
       </Group>
     </>}

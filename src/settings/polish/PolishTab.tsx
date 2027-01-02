@@ -35,7 +35,7 @@ export function PolishTab({ form, settings, saved, hotkeys, capture }: {
   const oneService = value.provider === "openai" || value.provider === "anthropic";
 
   return <>
-    <Group id="polish-title" title="整形モード（メール向けの下書き）" tag="試験中"
+    <Group id="polish-title" title="整形モード（メール向けの下書き）"
       note="整えた文は「下書き」として、送る前に必ず読み直してください。" help={<><p>別のショートカットで録音すると、書き起こした文をAIがメール向けの文章に整えてから入力します。いつものショートカットで録音したときは、これまでどおり話した言葉に忠実に入力します。</p>
       <p>整形できなかったときは、元の文をそのまま入力します。</p>
       <p>録音の止め方は通常の録音と同じで、どちらのショートカットでも止められます。</p></>}>
@@ -66,7 +66,7 @@ export function PolishTab({ form, settings, saved, hotkeys, capture }: {
     <Group id="provider-title" title="整形に使うAI" help={<>いつものショートカットの録音は、この整形には送りません（ただし、認識を「クラウド（Groq）」にしている場合は、声がGroqへ送られます。辞書・画面の登録語は、設定でオンにしたときだけ送られます）。</>}>
       <div className="row"><select aria-label="整形に使うAI" value={value.provider} disabled={off}
         onChange={(event) => onChange({ provider: event.target.value as typeof value.provider })}>
-        <option value="local">このPC内のAI（無料・文章はPCの外に出ない）</option>
+        <option value="local">このPC内のAI（試験中・無料・文章はPCの外に出ない）</option>
         <option value="openai">OpenAI（外部・有料）</option>
         <option value="anthropic">Anthropic（外部・有料）</option>
         <option value="compare">比べる：OpenAI と Anthropic の両方で整形して並べる（試験用）</option>

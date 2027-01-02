@@ -2,6 +2,7 @@
 
 use super::codes::{DiagnosticModel, LocalModelKind, StopDuring};
 use super::report::{AttemptReport, FailureReport, MemoryHold, StopWaits};
+use crate::audio::capture::Microphone;
 use crate::audio::levels::PeakDetail;
 use crate::cloud::{CloudError, CloudTrace};
 use crate::gpu::GpuMemory;
@@ -96,6 +97,9 @@ pub struct SlowRecord {
     /// Repeated short replies at the end, checked against the audio (from 0.3.31).
     #[serde(default)]
     pub reply_checks: Option<ReplyChecks>,
+    /// From 0.3.35.
+    #[serde(default)]
+    pub microphone: Option<Microphone>,
 }
 
 impl ErrorRecord {
@@ -149,6 +153,7 @@ impl SlowRecord {
             callback_wait_ms: report.callback_wait_ms,
             echo_checks: report.echo_checks,
             reply_checks: report.reply_checks,
+            microphone: report.microphone,
         })
     }
 }

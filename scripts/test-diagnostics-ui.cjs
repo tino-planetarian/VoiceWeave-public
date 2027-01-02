@@ -256,6 +256,32 @@ test('start-up failures and other microphone faults are counted apart from gaps'
   assert.match(text, /開始時の失敗・ほかの録音障害は .+ から/);
 });
 
+test('gaps are counted for each microphone, by connection and number, never by name', () => {
+  const gaps = { recordings: 20, start_gaps: 9, mid_gaps: 1, start_failures: 0, other_faults: 0 };
+  const first = { kind: 'usb', key: 11 };
+  const second = { kind: 'usb', key: 22 };
+  const snapshot = {
+    revision: 5, latest: { ...latest, microphone: second },
+    last_error: { attempt: 3, stage: 'capture_stream', code: 'audio_stream', microphone: second },
+    recent_errors: [{ at: 1764900000, earlier_run: true, report: { attempt: 3, stage: 'capture_stream', code: 'audio_stream', microphone: second } }],
+    recent_slow: [{ at: 1764900100, earlier_run: true, attempt: 4, model: 'standard', stop_to_complete_ms: 2500, microphone: { kind: 'bluetooth', key: 33 } }],
+    microphones: { since: 1764800000, microphones: [
+      { microphone: first, number: 1, last_at: 1764900000, gaps: { ...gaps, start_gaps: 0, mid_gaps: 0 } },
+      { microphone: second, number: 2, last_at: 1764900200, gaps }] },
+  };
+  for (const shown of [render(snapshot), diagnosticsText(snapshot)]) {
+    assert.match(shown, /マイクごとの音切れの集計/);
+    assert.match(shown, /USBのマイク1: 録音 20 回 · 途中の音切れ 0 回 · 開始直後の欠落 0 回 · 最後に使用/);
+    assert.match(shown, /USBのマイク2: 録音 20 回 · 途中の音切れ 1 回 · 開始直後の欠落 9 回 · 最後に使用/);
+    assert.match(shown, /試行 3: [^\n]*USBのマイク2/);
+    // Forgotten since, or from another run's file: the connection alone.
+    assert.match(shown, /試行 4: [^\n]*Bluetoothのマイク/);
+  }
+  assert.match(diagnosticsText(snapshot), /使ったマイク: USBのマイク2/);
+  // A run before 0.3.35 says nothing about microphones.
+  assert.doesNotMatch(diagnosticsText({ revision: 6, latest, last_error: null }), /マイクごと|使ったマイク/);
+});
+
 test('a history that could not be read or saved is said on screen and in the copy', () => {
   const snapshot = { revision: 30, latest: null, last_error: null, history_problem: 'not_saved' };
   assert.match(render(snapshot), /診断履歴を保存できませんでした/);

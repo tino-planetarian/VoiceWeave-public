@@ -35,6 +35,9 @@ const measured = {
     memory: { load_percent: 52, available_mb: 19000, commit_percent: 57, commit_free_mb: 24000 }, gpu: null, cloud_fallback: null, cloud_attempts: null, peak: null, memory_hold: null } }],
   recent_slow: [{ at: at(300), earlier_run: true, attempt: 7, model: "standard", stop_to_complete_ms: 2310, audio_ms: 24100, worker_ms: 610, path: "short", polish_ms: 1540 }],
   gaps: { since: at(20000), bands: [{ recordings: 210, start_gaps: 4, mid_gaps: 1, start_failures: 0, other_faults: 0 }, { recordings: 18, start_gaps: 1, mid_gaps: 0, start_failures: 0, other_faults: 0 }, { recordings: 3, start_gaps: 0, mid_gaps: 1, start_failures: 0, other_faults: 0 }], faults_since: at(20000) },
+  microphones: { since: at(4000), microphones: [
+    { microphone: { kind: "usb", key: 1 }, number: 1, last_at: at(300), gaps: { recordings: 64, start_gaps: 1, mid_gaps: 1, start_failures: 0, other_faults: 0 } },
+    { microphone: { kind: "usb", key: 2 }, number: 2, last_at: at(2000), gaps: { recordings: 22, start_gaps: 9, mid_gaps: 0, start_failures: 0, other_faults: 0 } }] },
   replies: { since: at(4000), checks: { checked: 6, removed: 1 } }, echo: { since: at(4000), recordings: 80, checks: { checked: 2, replaced: 1 } },
   summary: { attempts: 12, delivered: 11, failed: 0, empty: 1, fast_path: 11, fallback: 1, full_path: 0, fallback_reasons: [{ reason: "low_confidence", count: 1 }],
     stop_to_complete: { count: 11, median_ms: 760, p90_ms: 1480, max_ms: 2310 }, cloud: [] },
@@ -68,8 +71,8 @@ const engine: EngineStatus = {
 };
 
 const replies: Record<string, unknown> = {
-  "plugin:app|version": "0.3.34",
-  probe_worker: { version: "0.3.34" },
+  "plugin:app|version": "0.3.35",
+  probe_worker: { version: "0.3.35" },
   get_settings: { settings, recovered: false },
   hotkey_status: { record: true, repaste: true, polish: scene === "polish", compose: scene === "polish", english: false },
   development_build: false, input_probe_enabled: false, capture_probe_enabled: true,
@@ -80,7 +83,7 @@ const replies: Record<string, unknown> = {
     { preset: "accurate", files_present: false, location: null },
     { preset: "parakeet-ja", files_present: false, location: null },
   ],
-  update_status: { current: "0.3.34", newer: params.get("newer") },
+  update_status: { current: "0.3.35", newer: params.get("newer") },
   autostart_status: { supported: true, registered: false },
   list_input_devices: [{ id: "mic", name: "マイク (USB Audio Device)", is_default: true }],
   model_setup_status: { installing: false },

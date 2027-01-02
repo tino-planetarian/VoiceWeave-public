@@ -63,7 +63,7 @@ test('explanations are folded behind a button and stay in the page for reading a
   assert.match(html, new RegExp(`<div id="${id}" class="detail help-body" hidden="">説明の文</div>`));
   // What leaves the PC or must be read before sending is not folded.
   const panelHtml = render({ provider: 'openai' });
-  assert.match(panelHtml, /<p class="detail"><span class="tag">試験中<\/span>整えた文は「下書き」として/);
+  assert.match(panelHtml, /<p class="detail">整えた文は「下書き」として/);
   assert.match(panelHtml, /<p class="detail">外部のAIを選ぶと/);
   // With a title, the button sits on the title's line instead of a line of its own.
   const titled = draw(Help, { as: 'h3', title: '見出し' }, '説明');

@@ -6,7 +6,7 @@ import {
 import {
   seconds, when, captureLine, laterFaults, stallText, loudnessLine, peakLine, gapLines,
   escapeLine, correctionLine, commitLine, memoryLines, holdLine, gpuLine, isParakeet, waitsText, echoText,
-  echoStatsLine, replyText, replyStatsLine, cloudAttemptLine, fallbackText, localUsedLine, callsLine, stepsLine,
+  echoStatsLine, replyText, replyStatsLine, cloudAttemptLine, fallbackText, localUsedLine, microphoneName, microphoneLines, callsLine, stepsLine,
   punctuationStatsLine, errorLine, slowLine, optionalRow, rows,
 } from "./lines";
 
@@ -27,18 +27,22 @@ export function diagnosticsText(snapshot: DiagnosticsSnapshot | null): string {
     if (failure.fault_position) lines.push(`  発生位置: 録音開始から ${(failure.fault_position.audio_ms / 1000).toFixed(2)} 秒 / 音声受信 ${failure.fault_position.callback} 回目の後 / 欠落通知 ${failure.fault_position.xruns} 回${laterFaults(failure.fault_position.later_faults)}${stallText(failure.fault_position.fault_wait_ms)}`);
     if (failure.memory) lines.push(`  メモリ: 使用率 ${failure.memory.load_percent}% / 空き ${(failure.memory.available_mb / 1024).toFixed(1)} GB / ${commitLine(failure.memory)}`);
     if (failure.gpu) lines.push(`  GPUメモリ: ${gpuLine(failure.gpu)}`);
+    if (failure.microphone) lines.push(`  マイク: ${microphoneName(failure.microphone, snapshot.microphones)}`);
     if (failure.peak) lines.push(`  ${peakLine(failure.peak)}`);
     if (failure.memory_hold) lines.push(`  ${holdLine(failure.memory_hold)}`);
   }
   if (snapshot.history_problem) lines.push("", historyProblemLabels[snapshot.history_problem]);
   if (snapshot.recent_errors?.length) {
-    lines.push("", "最近のエラー（新しい順、起動し直しても残る）:", ...snapshot.recent_errors.map((record) => `  ${errorLine(record)}`));
+    lines.push("", "最近のエラー（新しい順、起動し直しても残る）:", ...snapshot.recent_errors.map((record) => `  ${errorLine(record, snapshot.microphones)}`));
   }
   if (snapshot.recent_slow?.length) {
-    lines.push("", `最近の遅かった回（停止から ${seconds(2000)} 以上、新しい順）:`, ...snapshot.recent_slow.map((record) => `  ${slowLine(record)}`));
+    lines.push("", `最近の遅かった回（停止から ${seconds(2000)} 以上、新しい順）:`, ...snapshot.recent_slow.map((record) => `  ${slowLine(record, snapshot.microphones)}`));
   }
   if (snapshot.gaps && snapshot.gaps.since > 0) {
     lines.push("", `音切れの集計（${when(snapshot.gaps.since)} から）:`, ...gapLines(snapshot.gaps).map((line) => `  ${line}`));
+  }
+  if (snapshot.microphones?.since) {
+    lines.push("", `マイクごとの音切れの集計（${when(snapshot.microphones.since)} から、マイクの名前は記録しない）:`, ...microphoneLines(snapshot.microphones).map((line) => `  ${line}`));
   }
   const escape = escapeLine(snapshot.escape);
   if (escape) lines.push("", escape);
@@ -68,6 +72,7 @@ export function diagnosticsText(snapshot: DiagnosticsSnapshot | null): string {
     // The model's name is not copied: it comes from the settings (review 2026-12, N-10).
     if (latest.local_model) lines.push("PC内のAI: 使う設定");
     if (latest.memory_hold) lines.push(holdLine(latest.memory_hold));
+    if (latest.microphone) lines.push(`使ったマイク: ${microphoneName(latest.microphone, snapshot.microphones)}`);
     if (latest.loudness) lines.push(`音の大きさ: ${loudnessLine(latest.loudness)}`);
     if (latest.peak) lines.push(`  ${peakLine(latest.peak)}`);
     if (latest.stream_parts != null) lines.push(`話しながらの認識: ${latest.stream_parts} 区間を先に処理${latest.stream_rescued ? `（認識し直し ${latest.stream_rescued}）` : ""}`);

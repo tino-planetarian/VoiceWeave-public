@@ -8,6 +8,7 @@ import type { GpuMemory } from "./GpuMemory";
 import type { LocalModelKind } from "./LocalModelKind";
 import type { MemoryHold } from "./MemoryHold";
 import type { MemoryState } from "./MemoryState";
+import type { Microphone } from "./Microphone";
 import type { PeakDetail } from "./PeakDetail";
 import type { PunctuationCalls } from "./PunctuationCalls";
 import type { PunctuationSteps } from "./PunctuationSteps";
@@ -76,4 +77,8 @@ echo_checks: EchoChecks | null,
 /**
  * Repeated short replies at the end, checked against the audio (from 0.3.31).
  */
-reply_checks: ReplyChecks | null, };
+reply_checks: ReplyChecks | null, 
+/**
+ * From 0.3.35.
+ */
+microphone: Microphone | null, };

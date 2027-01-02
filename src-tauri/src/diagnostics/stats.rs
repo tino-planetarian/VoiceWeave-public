@@ -3,6 +3,7 @@
 
 use super::codes::{CaptureFault, Outcome};
 use super::report::{AttemptReport, CloudDraft};
+use crate::audio::capture::Microphone;
 use crate::desktop::hotkeys::EscapeRelease;
 use crate::punctuation::PunctuationCalls;
 use crate::recognizer::worker::{EchoChecks, FallbackReason, RecognitionPath, ReplyChecks};
@@ -171,7 +172,8 @@ pub struct GapStats {
     pub faults_since: u64,
 }
 
-/// Recordings and the gaps in them, for one range of memory use at the start.
+/// Recordings and the gaps in them: for one range of memory use at the start, or for one
+/// microphone.
 #[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(export))]
 pub struct GapBand {
@@ -199,23 +201,88 @@ impl GapStats {
         }
         begin(&mut self.since, now);
         begin(&mut self.faults_since, now);
-        let band = &mut self.bands[match memory.load_percent {
+        self.bands[match memory.load_percent {
             0..=79 => 0,
             80..=89 => 1,
             _ => 2,
-        }];
-        band.recordings += 1;
+        }]
+        .count(report);
+    }
+}
+
+impl GapBand {
+    fn count(&mut self, report: &AttemptReport) {
+        self.recordings += 1;
         if report.startup_xruns.unwrap_or(0) > 0 {
-            band.start_gaps += 1;
+            self.start_gaps += 1;
         }
         if report.audio_gap == Some(true) {
-            band.mid_gaps += 1;
+            self.mid_gaps += 1;
         }
         match report.capture_fault {
-            Some(CaptureFault::StartupGaps) => band.start_failures += 1,
-            Some(CaptureFault::Other) => band.other_faults += 1,
+            Some(CaptureFault::StartupGaps) => self.start_failures += 1,
+            Some(CaptureFault::Other) => self.other_faults += 1,
             None => {}
         }
+    }
+}
+
+/// The gaps by microphone, kept across restarts (from 0.3.35).
+#[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct MicrophoneStats {
+    /// When counting began (Unix seconds; 0: nothing counted yet).
+    pub since: u64,
+    pub microphones: Vec<MicrophoneGaps>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(export))]
+pub struct MicrophoneGaps {
+    pub microphone: Microphone,
+    /// Counted from 1 among those of its kind: what it is called on screen.
+    pub number: u32,
+    /// Its latest recording (Unix seconds).
+    pub last_at: u64,
+    pub gaps: GapBand,
+}
+
+/// One more, and the one unused for the longest is forgotten.
+pub(super) const MAX_MICROPHONES: usize = 8;
+
+impl MicrophoneStats {
+    pub(super) fn count(&mut self, report: &AttemptReport, now: u64) {
+        let Some(microphone) = report.microphone else {
+            return;
+        };
+        begin(&mut self.since, now);
+        let index = self.index_of(microphone);
+        let entry = &mut self.microphones[index];
+        entry.last_at = now;
+        entry.gaps.count(report);
+    }
+
+    fn index_of(&mut self, microphone: Microphone) -> usize {
+        let mut known = self.microphones.iter();
+        if let Some(index) = known.position(|entry| entry.microphone == microphone) {
+            return index;
+        }
+        if self.microphones.len() >= MAX_MICROPHONES {
+            let unused = (0..self.microphones.len()).min_by_key(|&i| self.microphones[i].last_at);
+            self.microphones.remove(unused.unwrap_or(0));
+        }
+        let same_kind = self
+            .microphones
+            .iter()
+            .filter(|entry| entry.microphone.kind == microphone.kind);
+        let number = same_kind.map(|entry| entry.number).max().unwrap_or(0) + 1;
+        self.microphones.push(MicrophoneGaps {
+            microphone,
+            number,
+            last_at: 0,
+            gaps: GapBand::default(),
+        });
+        self.microphones.len() - 1
     }
 }
 

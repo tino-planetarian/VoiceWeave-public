@@ -2,7 +2,7 @@
 
 use super::history::HISTORY_LIMIT;
 use super::*;
-use crate::audio::capture::BackendKind;
+use crate::audio::capture::{BackendKind, Microphone, MicrophoneKind};
 use crate::audio::levels::PeakDetail;
 use crate::desktop::hotkeys::EscapeRelease;
 use crate::memory::MemoryState;
@@ -26,6 +26,7 @@ fn later_success_preserves_error_and_keeps_only_latest_attempt() {
         cloud_attempts: None,
         peak: None,
         memory_hold: None,
+        microphone: None,
     };
     let memory = failure.memory.expect("Windows reports the memory state");
     assert!(memory.load_percent <= 100 && memory.commit_percent <= 100);
@@ -47,8 +48,8 @@ fn later_success_preserves_error_and_keeps_only_latest_attempt() {
     assert_eq!(state.revision, 21);
     let json = serde_json::to_value(store.snapshot()).unwrap();
     // revision, latest, last_error, last_empty, recent_errors, recent_slow, gaps, escape,
-    // punctuation, echo, replies, corrections, summary, history_problem
-    assert_eq!(json.as_object().unwrap().len(), 14);
+    // punctuation, echo, replies, corrections, summary, history_problem, microphones
+    assert_eq!(json.as_object().unwrap().len(), 15);
     assert!(state.last_empty.is_none());
     assert!(json.get("history").is_none());
     assert_eq!(state.summary.attempts, 20);
@@ -249,6 +250,10 @@ fn recent_errors_slow_recordings_and_gaps_survive_a_restart() {
         commit_free_mb: Some(9_000),
         needed_commit_mb: 3_072,
     };
+    let microphone = Microphone {
+        kind: MicrophoneKind::Usb,
+        key: 7,
+    };
     for attempt in 1..=7 {
         store.failed(FailureReport {
             attempt,
@@ -268,6 +273,7 @@ fn recent_errors_slow_recordings_and_gaps_survive_a_restart() {
             cloud_attempts: None,
             peak: Some(peak),
             memory_hold: Some(hold),
+            microphone: Some(microphone),
         });
     }
     let mut slow =
@@ -280,6 +286,7 @@ fn recent_errors_slow_recordings_and_gaps_survive_a_restart() {
     slow.audio_gap = Some(true);
     slow.peak = Some(peak);
     slow.memory_hold = Some(hold);
+    slow.microphone = Some(microphone);
     // A cloud request that stalled: where it stopped is kept with the slow recording.
     slow.cloud_fallback = Some(crate::cloud::CloudError::Timeout);
     slow.local_used = Some(true);
@@ -392,9 +399,52 @@ fn recent_errors_slow_recordings_and_gaps_survive_a_restart() {
         }
     );
     assert!(restarted.gaps.since > 0);
+    // Which microphone it was is kept with both, and the gaps are counted for each.
+    assert_eq!(
+        restarted.recent_errors[0].report.microphone,
+        Some(microphone)
+    );
+    assert_eq!(kept.microphone, Some(microphone));
+    let counted = &restarted.microphones.microphones;
+    assert_eq!(counted.len(), 1);
+    assert_eq!((counted[0].microphone, counted[0].number), (microphone, 1));
+    assert_eq!(
+        (counted[0].gaps.start_gaps, counted[0].gaps.mid_gaps),
+        (1, 1)
+    );
     // The session's own counts and last error start afresh.
     assert!(restarted.last_error.is_none());
     assert_eq!(restarted.summary.attempts, 0);
+}
+
+#[test]
+fn microphones_of_a_kind_are_numbered_and_the_longest_unused_is_forgotten() {
+    let report = |kind, key| AttemptReport {
+        microphone: Some(Microphone { kind, key }),
+        startup_xruns: Some(1),
+        ..AttemptReport::default()
+    };
+    let mut stats = MicrophoneStats::default();
+    stats.count(&AttemptReport::default(), 1);
+    assert_eq!(stats, MicrophoneStats::default(), "unknown: not counted");
+    stats.count(&report(MicrophoneKind::Usb, 1), 10);
+    stats.count(&report(MicrophoneKind::Usb, 2), 11);
+    stats.count(&report(MicrophoneKind::BuiltIn, 3), 12);
+    stats.count(&report(MicrophoneKind::Usb, 1), 13);
+    let shown: Vec<_> = stats
+        .microphones
+        .iter()
+        .map(|entry| (entry.microphone.key, entry.number, entry.gaps.start_gaps))
+        .collect();
+    assert_eq!(shown, [(1, 1, 2), (2, 2, 1), (3, 1, 1)]);
+    for key in 4..=MAX_MICROPHONES as u32 + 1 {
+        stats.count(&report(MicrophoneKind::Usb, key), 20 + u64::from(key));
+    }
+    assert_eq!(stats.microphones.len(), MAX_MICROPHONES);
+    // Number 2 had not been used for the longest; the others keep their numbers.
+    let first = &stats.microphones[0];
+    assert_eq!((first.microphone.key, first.number), (1, 1));
+    assert!(stats.microphones.iter().all(|m| m.microphone.key != 2));
 }
 
 fn a_failure(attempt: u64) -> FailureReport {
@@ -410,6 +460,7 @@ fn a_failure(attempt: u64) -> FailureReport {
         cloud_attempts: None,
         peak: None,
         memory_hold: None,
+        microphone: None,
     }
 }
 

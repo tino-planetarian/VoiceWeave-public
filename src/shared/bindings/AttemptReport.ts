@@ -10,6 +10,7 @@ import type { GpuMemory } from "./GpuMemory";
 import type { Loudness } from "./Loudness";
 import type { MemoryHold } from "./MemoryHold";
 import type { MemoryState } from "./MemoryState";
+import type { Microphone } from "./Microphone";
 import type { Outcome } from "./Outcome";
 import type { PeakDetail } from "./PeakDetail";
 import type { PolishResult } from "./PolishResult";
@@ -22,7 +23,11 @@ import type { StopDuring } from "./StopDuring";
 import type { StopWaits } from "./StopWaits";
 import type { Timings } from "./Timings";
 
-export type AttemptReport = { attempt: number, model: DiagnosticModel, outcome: Outcome, timings: Timings, startup_xruns: number | null, capture_callbacks: number | null, input_frames: number | null, recognition_path: RecognitionPath | null, fallback_reason: FallbackReason | null, 
+export type AttemptReport = { attempt: number, model: DiagnosticModel, outcome: Outcome, timings: Timings, startup_xruns: number | null, capture_callbacks: number | null, input_frames: number | null, 
+/**
+ * From 0.3.35; None: unknown.
+ */
+microphone: Microphone | null, recognition_path: RecognitionPath | null, fallback_reason: FallbackReason | null, 
 /**
  * Hesitations removed (count only), when the user enabled filler removal.
  */

@@ -168,6 +168,7 @@ impl Desk {
             cloud_attempts: report.and_then(|report| report.cloud_attempts.clone()),
             peak: report.and_then(|report| report.peak),
             memory_hold: report.and_then(|report| report.memory_hold),
+            microphone: report.and_then(|report| report.microphone),
         });
         self.app.emit_to("main", "diagnostics", state);
     }

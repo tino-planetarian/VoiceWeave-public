@@ -4,7 +4,7 @@
 use super::codes::{
     CaptureFault, DiagnosticModel, FailureCode, FailureStage, Outcome, Recovery, StopDuring,
 };
-use crate::audio::capture::BackendKind;
+use crate::audio::capture::{BackendKind, Microphone};
 use crate::audio::levels::{Loudness, PeakDetail};
 use crate::cloud::{CloudError, CloudTrace, Timed};
 use crate::gpu::GpuMemory;
@@ -40,6 +40,9 @@ pub struct FailureReport {
     /// The local-AI punctuation was held back for low memory (from 0.3.27).
     #[serde(default)]
     pub memory_hold: Option<MemoryHold>,
+    /// The recording's microphone (from 0.3.35).
+    #[serde(default)]
+    pub microphone: Option<Microphone>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -109,6 +112,8 @@ pub struct AttemptReport {
     pub startup_xruns: Option<usize>,
     pub capture_callbacks: Option<usize>,
     pub input_frames: Option<usize>,
+    /// From 0.3.35; None: unknown.
+    pub microphone: Option<Microphone>,
     pub recognition_path: Option<RecognitionPath>,
     pub fallback_reason: Option<FallbackReason>,
     /// Hesitations removed (count only), when the user enabled filler removal.

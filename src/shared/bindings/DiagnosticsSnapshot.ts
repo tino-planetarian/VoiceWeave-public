@@ -8,6 +8,7 @@ import type { EscapeStats } from "./EscapeStats";
 import type { FailureReport } from "./FailureReport";
 import type { GapStats } from "./GapStats";
 import type { HistoryProblem } from "./HistoryProblem";
+import type { MicrophoneStats } from "./MicrophoneStats";
 import type { PunctuationStats } from "./PunctuationStats";
 import type { ReplyStats } from "./ReplyStats";
 import type { SessionSummary } from "./SessionSummary";
@@ -30,7 +31,7 @@ recent_errors: Array<ErrorRecord>, recent_slow: Array<SlowRecord>,
  * Gaps in the audio by how full memory was, kept across restarts: to tell whether
  * lost audio follows a memory shortage (compare before and after adding memory).
  */
-gaps: GapStats, 
+gaps: GapStats, microphones: MicrophoneStats, 
 /**
  * How giving Esc back before input went, kept across restarts (C3-02).
  */

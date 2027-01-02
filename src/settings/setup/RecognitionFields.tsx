@@ -46,7 +46,7 @@ export function RecognitionFields({ form, settings, facts, engine, recognition, 
       disabled={form.busy || recognition.loading || engine?.external_override}
       onChange={(event) => form.changeIn("recognition", { preset: event.target.value })}>
       <option value="standard">標準（turbo）</option>
-      <option value="accurate">高精度（large-v3・試験中）</option>
+      <option value="accurate">高精度（large-v3・遅め）</option>
       {(facts.development || preset === "dev-tiny") && <option value="dev-tiny">検証用（tiny）</option>}
       {trials.map((trial) => <option key={trial} value={trial}>{presetLabel(trial)}</option>)}
       {!known && <option value={preset}>未対応の保存済みプリセット</option>}

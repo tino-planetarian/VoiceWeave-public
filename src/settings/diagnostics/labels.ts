@@ -7,6 +7,7 @@ import type { FailureStage } from "../../shared/bindings/FailureStage";
 import type { FallbackReason } from "../../shared/bindings/FallbackReason";
 import type { HistoryProblem } from "../../shared/bindings/HistoryProblem";
 import type { LocalModelKind } from "../../shared/bindings/LocalModelKind";
+import type { MicrophoneKind } from "../../shared/bindings/MicrophoneKind";
 import type { Outcome } from "../../shared/bindings/Outcome";
 import type { PolishResult } from "../../shared/bindings/PolishResult";
 import type { RecognitionPath } from "../../shared/bindings/RecognitionPath";
@@ -56,6 +57,9 @@ export const pathLabels: Record<RecognitionPath, string> = {
   short: "高速処理（録音の長さだけを処理）",
   full: "通常処理（毎回30秒分を処理）",
   short_fallback: "通常処理（30秒分）に切り替え",
+};
+export const microphoneLabels: Record<MicrophoneKind, string> = {
+  built_in: "内蔵のマイク", usb: "USBのマイク", bluetooth: "Bluetoothのマイク", virtual: "仮想のマイク", other: "そのほかのマイク",
 };
 export const reasonLabels: Record<FallbackReason, string> = {
   empty: "結果が空", too_long: "長い録音（25秒超）のため最初から通常処理。失敗ではありません", token_limit: "出力が長すぎる",

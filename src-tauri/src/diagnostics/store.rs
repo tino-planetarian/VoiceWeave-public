@@ -4,8 +4,8 @@ use super::history::{self, push_recent, History, HistoryProblem, HISTORY_VERSION
 use super::record::{ErrorRecord, SlowRecord};
 use super::report::{AttemptReport, EmptyReport, FailureReport};
 use super::stats::{
-    CorrectionStats, EchoStats, EscapeStats, GapStats, PunctuationStats, ReplyStats,
-    SessionSummary, SummaryTimes, Watched,
+    CorrectionStats, EchoStats, EscapeStats, GapStats, MicrophoneStats, PunctuationStats,
+    ReplyStats, SessionSummary, SummaryTimes, Watched,
 };
 use super::Outcome;
 use crate::clock::unix_now;
@@ -29,6 +29,7 @@ pub struct DiagnosticsSnapshot {
     /// Gaps in the audio by how full memory was, kept across restarts: to tell whether
     /// lost audio follows a memory shortage (compare before and after adding memory).
     pub gaps: GapStats,
+    pub microphones: MicrophoneStats,
     /// How giving Esc back before input went, kept across restarts (C3-02).
     pub escape: EscapeStats,
     /// Local-model punctuation requests and what became of them, kept across restarts
@@ -84,6 +85,7 @@ impl DiagnosticsStore {
                     recent_errors: history.errors,
                     recent_slow: history.slow,
                     gaps: history.gaps,
+                    microphones: history.microphones,
                     escape: history.escape,
                     punctuation: history.punctuation,
                     echo: history.echo,
@@ -116,6 +118,7 @@ impl DiagnosticsStore {
                 let now = unix_now();
                 snapshot.summary.count(&report, times);
                 snapshot.gaps.count(&report, now);
+                snapshot.microphones.count(&report, now);
                 snapshot.punctuation.count(&report, now);
                 snapshot.echo.count(&report, now);
                 snapshot.replies.count(&report, now);
@@ -197,6 +200,7 @@ impl State {
             errors: snapshot.recent_errors.clone(),
             slow: snapshot.recent_slow.clone(),
             gaps: snapshot.gaps,
+            microphones: snapshot.microphones.clone(),
             escape: snapshot.escape,
             punctuation: snapshot.punctuation,
             echo: snapshot.echo,

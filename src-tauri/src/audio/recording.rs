@@ -1,5 +1,5 @@
 use crate::audio::capture::{
-    AudioCapture, AudioError, AudioTap, BackendKind, CaptureStopTimings, CapturedAudio,
+    AudioCapture, AudioError, AudioTap, BackendKind, CaptureStopTimings, CapturedAudio, Microphone,
     MAX_CAPTURE_SECONDS,
 };
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -44,6 +44,8 @@ pub struct CaptureDiagnostics {
     /// fatal error (ms; see `capture::CallbackWaits`).
     pub longest_wait_ms: u64,
     pub fault_wait_ms: Option<u64>,
+    /// None: Windows did not say.
+    pub microphone: Option<Microphone>,
     pub timings: CaptureStopTimings,
 }
 
@@ -349,6 +351,7 @@ impl Take {
                 later_faults: 0,
                 longest_wait_ms: 0,
                 fault_wait_ms: None,
+                microphone: None,
                 timings: CaptureStopTimings {
                     began: Instant::now(),
                     stream_stop_ms: 0,
@@ -394,6 +397,7 @@ fn finish(
     let fault_position = capture.fault_position();
     let (first_fault, later_faults) = capture.first_fault();
     let (longest_wait_ms, fault_wait_ms) = capture.callback_waits();
+    let microphone = capture.microphone();
     let (result, timings) = capture.stop_measured();
     let diagnostics = CaptureDiagnostics {
         callbacks,
@@ -406,6 +410,7 @@ fn finish(
         later_faults,
         longest_wait_ms,
         fault_wait_ms,
+        microphone,
         timings,
     };
     let result = result.and_then(|audio| {
@@ -478,6 +483,9 @@ fn run_capture_thread(
                         frames.store(0, Ordering::Release);
                         if outgoing.send(CaptureEvent::Started(session_id)).is_err() {
                             break;
+                        }
+                        if let Some((_, capture)) = active.as_mut() {
+                            capture.identify();
                         }
                     }
                     Err(error) => {

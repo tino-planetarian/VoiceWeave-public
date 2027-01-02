@@ -8,6 +8,7 @@ import type { FaultPosition } from "./FaultPosition";
 import type { GpuMemory } from "./GpuMemory";
 import type { MemoryHold } from "./MemoryHold";
 import type { MemoryState } from "./MemoryState";
+import type { Microphone } from "./Microphone";
 import type { PeakDetail } from "./PeakDetail";
 
 export type FailureReport = { attempt: number, stage: FailureStage, code: FailureCode, backend_kind: BackendKind | null, 
@@ -36,4 +37,8 @@ peak: PeakDetail | null,
 /**
  * The local-AI punctuation was held back for low memory (from 0.3.27).
  */
-memory_hold: MemoryHold | null, };
+memory_hold: MemoryHold | null, 
+/**
+ * The recording's microphone (from 0.3.35).
+ */
+microphone: Microphone | null, };

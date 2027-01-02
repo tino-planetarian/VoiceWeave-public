@@ -5,13 +5,15 @@ import {
   modelLabels, outcomeLabels, stopDuringLabels,
 } from "./labels";
 import {
-  seconds, captureLine, loudnessLine, peakLine, memoryLines, holdLine, gpuLine, isParakeet,
+  seconds, captureLine, loudnessLine, microphoneName, peakLine, memoryLines, holdLine, gpuLine, isParakeet,
   waitsText, echoText, replyText, cloudAttemptLine, fallbackText, localUsedLine, callsLine, stepsLine,
   optionalRow, rows,
 } from "./lines";
 
 /** Everything measured for the latest recording. */
-export function LatestRecording({ latest }: { latest: NonNullable<DiagnosticsSnapshot["latest"]> }) {
+export function LatestRecording({ latest, microphones }: {
+  latest: NonNullable<DiagnosticsSnapshot["latest"]>; microphones?: DiagnosticsSnapshot["microphones"];
+}) {
   return <>
     <p>直近 · 試行 {latest.attempt} · {modelLabels[latest.model]}</p>
     <p>{outcomeLabels[latest.outcome]}</p>
@@ -25,6 +27,7 @@ export function LatestRecording({ latest }: { latest: NonNullable<DiagnosticsSna
     {memoryLines(latest).map((line) => <p className="detail" key={line.slice(0, 8)}>{line}</p>)}
     {latest.local_model && <p className="detail">PC内のAI（Ollama）: {latest.local_model} を使う設定（GPUのメモリを認識と分け合います）</p>}
     {latest.memory_hold && <p className="detail">{holdLine(latest.memory_hold)}</p>}
+    {latest.microphone && <p className="detail">使ったマイク: {microphoneName(latest.microphone, microphones)}</p>}
     {latest.loudness && <p className="detail">音の大きさ: {loudnessLine(latest.loudness)}</p>}
     {latest.peak && <p className="detail">{peakLine(latest.peak)}</p>}
     {latest.tentative_previews ? <p className="detail">録音中の仮の表示: {latest.tentative_previews} 回 · 最も遅かった回 {seconds(latest.tentative_max_ms)}</p> : null}
